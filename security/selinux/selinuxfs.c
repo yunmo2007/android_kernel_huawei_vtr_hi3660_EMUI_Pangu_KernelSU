@@ -1318,15 +1318,15 @@ static int sel_make_bools(void)
     if (ret)
       goto out;
 
-    isec->sid = sid;
-    isec->initialized = 1;
-    inode->i_fop = &sel_bool_ops;
-    inode->i_ino = i | SEL_BOOL_INO_OFFSET;
-    d_add(dentry, inode);
-  }
-  bool_num = num;
-  bool_pending_names = names;
-  bool_pending_values = values;
+		isec->sid = sid;
+		isec->initialized = LABEL_INITIALIZED;
+		inode->i_fop = &sel_bool_ops;
+		inode->i_ino = i|SEL_BOOL_INO_OFFSET;
+		d_add(dentry, inode);
+	}
+	bool_num = num;
+	bool_pending_names = names;
+	bool_pending_values = values;
 
   free_page((unsigned long)page);
   return 0;
@@ -1855,11 +1855,11 @@ static int sel_fill_super(struct super_block *sb, void *data, int silent)
   if (!inode)
     goto err;
 
-  inode->i_ino = ++sel_last_ino;
-  isec = (struct inode_security_struct *)inode->i_security;
-  isec->sid = SECINITSID_DEVNULL;
-  isec->sclass = SECCLASS_CHR_FILE;
-  isec->initialized = 1;
+	inode->i_ino = ++sel_last_ino;
+	isec = (struct inode_security_struct *)inode->i_security;
+	isec->sid = SECINITSID_DEVNULL;
+	isec->sclass = SECCLASS_CHR_FILE;
+	isec->initialized = LABEL_INITIALIZED;
 
   init_special_inode(inode, S_IFCHR | S_IRUGO | S_IWUGO, MKDEV(MEM_MAJOR, 3));
   d_add(dentry, inode);
