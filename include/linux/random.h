@@ -8,6 +8,7 @@
 
 #include <linux/list.h>
 #include <linux/once.h>
+#include <linux/types.h>
 
 #include <uapi/linux/random.h>
 
@@ -41,17 +42,22 @@ extern void get_random_bytes_arch(void *buf, int nbytes);
 #ifndef MODULE
 extern const struct file_operations random_fops, urandom_fops;
 #endif
-#ifdef CONFIG_64BIT
-# ifdef __LITTLE_ENDIAN
-#  define CANARY_MASK 0xffffffffffffff00UL
-# else /* big endian, 64 bits: */
-#  define CANARY_MASK 0x00ffffffffffffffUL
-# endif
-#else /* 32 bits: */
-# define CANARY_MASK 0xffffffffUL
+
+u32 get_random_u32(void);
+u64 get_random_u64(void);
+static inline unsigned int get_random_int(void)
+{
+	return get_random_u32();
+}
+static inline unsigned long get_random_long(void)
+{
+#if BITS_PER_LONG == 64
+	return get_random_u64();
+#else
+	return get_random_u32();
 #endif
-unsigned int get_random_int(void);
-unsigned long get_random_long(void);
+}
+
 unsigned long randomize_page(unsigned long start, unsigned long range);
 
 /*
