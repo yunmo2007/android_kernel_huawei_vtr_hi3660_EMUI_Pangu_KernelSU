@@ -130,6 +130,7 @@ struct gsm_dlci {
 	struct gsm_mux *gsm;
 	int addr;
 	int state;
+	int mode;		/* DLCI mode (e.g., ADM) */
 #define DLCI_CLOSED		0
 #define DLCI_OPENING		1	/* Sending SABM not seen UA */
 #define DLCI_OPEN		2	/* SABM/UA complete */
@@ -164,6 +165,7 @@ struct gsm_dlci {
 /* DLCI 0, 62/63 are special or reserved see gsmtty_open */
 
 #define NUM_DLCI		64
+#define DLCI_MODE_ADM		1	/* Asynchronous Disconnected Mode */
 
 /*
  *	DLCI 0 is used to pass control blocks out of band of the data
@@ -256,6 +258,7 @@ struct gsm_mux {
 	/* Configuration */
 	int adaption;		/* 1 or 2 supported */
 	u8 ftype;		/* UI or UIH */
+	u8 control;		/* Last received control byte (for ADM detection) */
 	int t1, t2;		/* Timers in 1/100th of a sec */
 	int n2;			/* Retry count */
 
@@ -1486,8 +1489,15 @@ static void gsm_dlci_t1(unsigned long data)
 		if (dlci->retries) {
 			gsm_command(dlci->gsm, dlci->addr, SABM|PF);
 			mod_timer(&dlci->t1, jiffies + gsm->t1 * HZ / 100);
-		} else
-			gsm_dlci_close(dlci);
+		} else if (!dlci->addr && gsm->control == (DM | PF)) {
+			if (debug & 8)
+				pr_info("DLCI %d opening in ADM mode.\n",
+					dlci->addr);
+			dlci->mode = DLCI_MODE_ADM;
+			gsm_dlci_open(dlci);
+		} else {
+			gsm_dlci_begin_close(dlci); /* prevent half open link */
+		}
 		break;
 	case DLCI_CLOSING:
 		dlci->retries--;
