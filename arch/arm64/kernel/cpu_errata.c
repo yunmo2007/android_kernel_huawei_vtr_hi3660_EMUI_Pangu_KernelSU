@@ -320,7 +320,7 @@ enable_smccc_arch_workaround_1(const struct arm64_cpu_capabilities *entry)
 	if ((part_num != ARM_CPU_PART_CORTEX_A72)
 			&& (part_num != ARM_CPU_PART_CORTEX_A73)
 			&& (part_num != ARM_CPU_PART_ENYO))
-		return 0;
+		return;
 
 	if (!entry->matches(entry, SCOPE_LOCAL_CPU))
 		return;
@@ -365,6 +365,28 @@ enable_smccc_arch_workaround_1(const struct arm64_cpu_capabilities *entry)
 }
 #endif	/* CONFIG_HARDEN_BRANCH_PREDICTOR */
 
+void __init arm64_update_smccc_conduit(struct alt_instr *alt,
+				       __le32 *origptr, __le32 *updptr,
+				       int nr_inst)
+{
+	u32 insn;
+
+	BUG_ON(nr_inst != 1);
+
+	switch (psci_ops.conduit) {
+	case PSCI_CONDUIT_HVC:
+		insn = aarch64_insn_get_hvc_value();
+		break;
+	case PSCI_CONDUIT_SMC:
+		insn = aarch64_insn_get_smc_value();
+		break;
+	default:
+		return;
+	}
+
+	*updptr = cpu_to_le32(insn);
+}
+
 #ifdef CONFIG_ARM64_SSBD
 DEFINE_PER_CPU_READ_MOSTLY(u64, arm64_ssbd_callback_required);
 
@@ -399,107 +421,6 @@ static int __init ssbd_cfg(char *buf)
 	return -EINVAL;
 }
 early_param("ssbd", ssbd_cfg);
-
-void __init arm64_update_smccc_conduit(struct alt_instr *alt,
-				       __le32 *origptr, __le32 *updptr,
-				       int nr_inst)
-{
-	u32 insn;
-
-	BUG_ON(nr_inst != 1);
-
-	insn = aarch64_insn_get_smc_value();
-
-	*updptr = cpu_to_le32(insn);		
-}
-
-void __init arm64_enable_wa2_handling(struct alt_instr *alt,
-				      __le32 *origptr, __le32 *updptr,
-				      int nr_inst)
-{
-	BUG_ON(nr_inst != 1);
-	/*
-	 * Only allow mitigation on EL1 entry/exit and guest
-	 * ARCH_WORKAROUND_2 handling if the SSBD state allows it to
-	 * be flipped.
-	 */
-	if (arm64_get_ssbd_state() == ARM64_SSBD_KERNEL)
-		*updptr = cpu_to_le32(aarch64_insn_gen_nop());
-}
-
-void arm64_set_ssbd_mitigation(bool state)
-{
-	arm_smccc_1_1_smc(ARM_SMCCC_ARCH_WORKAROUND_2, state, NULL);
-}
-
-static bool has_ssbd_mitigation(const struct arm64_cpu_capabilities *entry,
-				    int scope)
-{
-	struct arm_smccc_res res;
-	bool required = true;
-	s32 val;
-
-	WARN_ON(scope != SCOPE_LOCAL_CPU || preemptible());
-
-	arm_smccc_1_1_smc(ARM_SMCCC_ARCH_FEATURES_FUNC_ID,
-			  ARM_SMCCC_ARCH_WORKAROUND_2, &res);
-
-	val = (s32)res.a0;
-
-	switch (val) {
-	case SMCCC_RET_NOT_SUPPORTED:
-		pr_info("%s mitigation not supported\n", entry->desc);
-		ssbd_state = ARM64_SSBD_UNKNOWN;
-		return false;
-
-	case SMCCC_RET_NOT_REQUIRED:
-		pr_info("%s mitigation not required,%d\n", entry->desc, val);
-		ssbd_state = ARM64_SSBD_MITIGATED;
-		return false;
-
-	case SMCCC_RET_SUCCESS:
-		pr_info("%s mitigation capable\n", entry->desc);
-		required = true;
-		break;
-
-	case 1:	/* Mitigation not required on this CPU */
-		pr_info("%s mitigation not required,%d\n", entry->desc, val);
-		required = false;
-		break;
-
-	default:
-		WARN_ON(1);
-		return false;
-	}
-
-	switch (ssbd_state) {
-	case ARM64_SSBD_FORCE_DISABLE:
-		pr_info("%s disabled from command-line\n", entry->desc);
-		arm64_set_ssbd_mitigation(false);
-		required = false;
-		break;
-
-	case ARM64_SSBD_KERNEL:
-		if (required) {
-			pr_info("%s kernel enabled\n", entry->desc);
-			__this_cpu_write(arm64_ssbd_callback_required, 1);
-			arm64_set_ssbd_mitigation(true);
-		}
-		break;
-
-	case ARM64_SSBD_FORCE_ENABLE:
-		pr_info("%s forced from command-line\n", entry->desc);
-		arm64_set_ssbd_mitigation(true);
-		required = true;
-		break;
-
-	default:
-		WARN_ON(1);
-		break;
-	}
-
-	return required;
-}
 
 void __init arm64_enable_wa2_handling(struct alt_instr *alt,
 				      __le32 *origptr, __le32 *updptr,
@@ -775,14 +696,6 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
 		.desc = "Speculative Store Bypass Disable",
 		.capability = ARM64_SSBD,
 		.def_scope = SCOPE_LOCAL_CPU,
-		.matches = has_ssbd_mitigation,
-	},
-#endif
-#ifdef CONFIG_ARM64_SSBD
-	{
-		.desc = "Speculative Store Bypass Disable",
-		.type = ARM64_CPUCAP_LOCAL_CPU_ERRATUM,
-		.capability = ARM64_SSBD,
 		.matches = has_ssbd_mitigation,
 	},
 #endif
