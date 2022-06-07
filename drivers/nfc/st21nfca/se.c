@@ -321,37 +321,55 @@ int st21nfca_connectivity_event_received(struct nfc_hci_dev *hdev, u8 host,
 		 * PARAMETERS	82	0 to 255
 		 */
 		if (skb->len < NFC_MIN_AID_LENGTH + 2 ||
-		    skb->data[0] != NFC_EVT_TRANSACTION_AID_TAG)
+		    skb->data[0] != NFC_EVT_TRANSACTION_AID_TAG) {
+			kfree_skb(skb);
 			return -EPROTO;
+		}
 
 		/*
 		 * Buffer should have enough space for at least
 		 * two tag fields + two length fields + aid_len (skb->data[1])
 		 */
-		if (skb->len < skb->data[1] + 4)
+		if (skb->len < skb->data[1] + 4) {
+			kfree_skb(skb);
 			return -EPROTO;
+		}
 
 		transaction = (struct nfc_evt_transaction *)devm_kzalloc(dev,
 						   skb->len - 2, GFP_KERNEL);
-		if (!transaction)
+		if (!transaction) {
+			kfree_skb(skb);
 			return -ENOMEM;
+		}
 
 		transaction->aid_len = skb->data[1];
 
 		/* Checking if the length of the AID is valid */
-		if (transaction->aid_len > sizeof(transaction->aid))
+		if (transaction->aid_len > sizeof(transaction->aid)) {
+			devm_kfree(dev, transaction);
+			kfree_skb(skb);
 			return -EINVAL;
+		}
 
 		memcpy(transaction->aid, &skb->data[2],
 		       transaction->aid_len);
+
+		/* Check next byte is PARAMETERS tag (82) */
+		if (skb->data[transaction->aid_len + 2] !=
+		    NFC_EVT_TRANSACTION_PARAMS_TAG) {
+			devm_kfree(dev, transaction);
+			kfree_skb(skb);
+			return -EPROTO;
+		}
+
 		transaction->params_len = skb->data[transaction->aid_len + 3];
 
-		/* Check next byte is PARAMETERS tag (82) and the length field */
-		if (skb->data[transaction->aid_len + 2] !=
-		    NFC_EVT_TRANSACTION_PARAMS_TAG ||
-		    skb->len < transaction->aid_len + transaction->params_len + 4) {
-				devm_kfree(dev, transaction);
-				return -EPROTO;
+		/* Total size is allocated (skb->len - 2) minus fixed array members */
+		if (transaction->params_len > ((skb->len - 2) -
+		    sizeof(struct nfc_evt_transaction))) {
+			devm_kfree(dev, transaction);
+			kfree_skb(skb);
+			return -EINVAL;
 		}
 
 		memcpy(transaction->params, skb->data +
