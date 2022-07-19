@@ -45,6 +45,17 @@
 #include "ufshcd.h"
 #include "ufs-kirin.h"
 
+#define MAX_PROP_SIZE 32
+
+static bool phandle_exists(const struct device_node *np,
+                           const char *phandle_name, int index)
+{
+    struct device_node *parse_np = of_parse_phandle(np, phandle_name, index);
+    if (parse_np)
+        of_node_put(parse_np);
+    return parse_np != NULL;
+}
+
 extern const struct ufs_hba_variant_ops ufs_hba_kirin_vops;
 
 static const struct of_device_id ufs_of_match[] = {
@@ -78,46 +89,48 @@ static struct ufs_hba_variant_ops *get_variant_ops(struct device *dev)
  * error on failure.
  */
 static int ufshcd_populate_vreg(struct device *dev, const char *name,
-				struct ufs_vreg **out_vreg)
+                                struct ufs_vreg **out_vreg)
 {
-	struct ufs_vreg *vreg;
-	struct device_node *np = dev->of_node;
+    struct ufs_vreg *vreg;
+    struct device_node *np = dev->of_node;
+    char prop_name[MAX_PROP_SIZE];
 
-	if (!np)
-		return -EINVAL;
+    if (!np)
+        return -EINVAL;
 
-	if (!of_parse_phandle(np, name, 0)) {
-		dev_dbg(dev, "%s: %s regulator not referenced, assuming absent\n",
-			__func__, name);
-		return -ENOENT;
-	}
+    snprintf(prop_name, sizeof(prop_name), "%s-supply", name);
+    if (!phandle_exists(np, prop_name, 0)) {
+        dev_dbg(dev, "%s: Unable to find %s regulator, assuming absent\n",
+                __func__, prop_name);
+        return -ENOENT;
+    }
 
-	vreg = devm_kzalloc(dev, sizeof(*vreg), GFP_KERNEL);
-	if (!vreg)
-		return -ENOMEM;
+    vreg = devm_kzalloc(dev, sizeof(*vreg), GFP_KERNEL);
+    if (!vreg)
+        return -ENOMEM;
 
-	vreg->name = name;
-	vreg->reg = devm_regulator_get_optional(dev, name);
-	if (IS_ERR(vreg->reg)) {
-		int err = PTR_ERR(vreg->reg);
-		devm_kfree(dev, vreg);
-		if (err == -ENODEV) {
-			dev_dbg(dev, "%s: %s regulator not found\n", __func__, name);
-			return -ENOENT;
-		}
-		dev_err(dev, "%s: %s regulator get failed, err=%d\n",
-			__func__, name, err);
-		return err;
-	}
+    vreg->name = name;
+    vreg->reg = devm_regulator_get_optional(dev, name);
+    if (IS_ERR(vreg->reg)) {
+        int err = PTR_ERR(vreg->reg);
+        devm_kfree(dev, vreg);
+        if (err == -ENODEV) {
+            dev_dbg(dev, "%s: %s regulator not found\n", __func__, name);
+            return -ENOENT;
+        }
+        dev_err(dev, "%s: %s regulator get failed, err=%d\n",
+                __func__, name, err);
+        return err;
+    }
 
-	if (regulator_count_voltages(vreg->reg) > 0) {
-		vreg->min_uV = regulator_get_voltage(vreg->reg);
-		vreg->max_uV = vreg->min_uV;
-	}
-	vreg->max_uA = regulator_get_current_limit(vreg->reg);
+    if (regulator_count_voltages(vreg->reg) > 0) {
+        vreg->min_uV = regulator_get_voltage(vreg->reg);
+        vreg->max_uV = vreg->min_uV;
+    }
+    vreg->max_uA = regulator_get_current_limit(vreg->reg);
 
-	*out_vreg = vreg;
-	return 0;
+    *out_vreg = vreg;
+    return 0;
 }
 
 /**
