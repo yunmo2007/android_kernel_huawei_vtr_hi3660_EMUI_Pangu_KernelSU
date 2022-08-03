@@ -533,16 +533,10 @@ asmlinkage __visible void __init start_kernel(void)
 	pr_notice("%s", linux_banner);
 	setup_arch(&command_line);
 #ifdef CONFIG_HISI_EARLY_RODATA_PROTECTION
-/* setup_arch is the last function to alter the constdata content */
+	/* setup_arch is the last function to alter the constdata content */
 	mark_constdata_ro();
 #endif
-	/*
-	 * Set up the the initial canary and entropy after arch
-	 * and after adding latent and command line entropy.
-	 */
-	add_latent_entropy();
 	add_device_randomness(command_line, strlen(command_line));
-	boot_init_stack_canary();
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
@@ -629,7 +623,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * - random_init() to initialize the RNG from from early entropy sources
 	 */
 	random_init(command_line);
-
+	boot_init_stack_canary();
 	sched_clock_postinit();
 	printk_nmi_init();
 	perf_event_init();
@@ -857,7 +851,6 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	}
 	WARN(msgbuf[0], "initcall %pF returned with %s\n", fn, msgbuf);
 
-	add_latent_entropy();
 	return ret;
 }
 
