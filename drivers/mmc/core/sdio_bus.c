@@ -268,6 +268,7 @@ EXPORT_SYMBOL_GPL(sdio_unregister_driver);
 static void sdio_release_func(struct device *dev)
 {
 	struct sdio_func *func = dev_to_sdio_func(dev);
+	bool skip_cis_free = false;
 
 #ifdef CONFIG_MMC_EMBEDDED_SDIO
 	/*
@@ -275,7 +276,12 @@ static void sdio_release_func(struct device *dev)
 	 * cis tables for this func
 	 */
 	if (!func->card->host->embedded_sdio_data.funcs)
+		skip_cis_free = true;
 #endif
+	if (func->card->quirks & MMC_QUIRK_NONSTD_SDIO)
+		skip_cis_free = true;
+
+	if (!skip_cis_free)
 		sdio_free_func_cis(func);
 
 	kfree(func->info);
