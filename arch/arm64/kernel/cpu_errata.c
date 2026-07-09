@@ -704,8 +704,8 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
 	},
 	{
 		.capability = ARM64_HARDEN_BRANCH_PREDICTOR,
-		MIDR_ALL_VERSIONS(MIDR_CORTEX_ENYO),
-		.enable = enable_smccc_arch_workaround_1,
+		ERRATA_MIDR_ALL_VERSIONS(MIDR_CORTEX_ENYO),
+		.cpu_enable = enable_smccc_arch_workaround_1,
 	},
 #endif
 #ifdef CONFIG_ARM64_SSBD
@@ -724,6 +724,7 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
 		ERRATA_MIDR_RANGE(MIDR_CORTEX_A76, 0, 0, 2, 0),
 	},
 #endif
+#ifdef CONFIG_HARDEN_BRANCH_PREDICTOR
 	{
 		.desc = "Spectre-BHB",
 		.type = ARM64_CPUCAP_LOCAL_CPU_ERRATUM,
@@ -733,6 +734,7 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
 		.cpu_enable = spectre_bhb_enable_mitigation,
 #endif
 	},
+#endif
 	{
 	}
 };
