@@ -7,6 +7,7 @@
 #define _WG_COMPAT_H
 
 #include <linux/kconfig.h>
+#include <linux/random.h>
 #include <linux/version.h>
 #include <linux/types.h>
 #include <generated/utsrelease.h>
@@ -280,113 +281,6 @@ static inline void memzero_explicit(void *s, size_t count)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 12, 0) && !defined(ISRHEL7)
 static const struct in6_addr __compat_in6addr_any = IN6ADDR_ANY_INIT;
 #define in6addr_any __compat_in6addr_any
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0) && !defined(ISOPENSUSE15)
-#include <linux/completion.h>
-#include <linux/random.h>
-#include <linux/errno.h>
-struct rng_initializer {
-	struct completion done;
-	struct random_ready_callback cb;
-};
-static inline void rng_initialized_callback(struct random_ready_callback *cb)
-{
-	complete(&container_of(cb, struct rng_initializer, cb)->done);
-}
-static inline int wait_for_random_bytes(void)
-{
-	static bool rng_is_initialized = false;
-	int ret;
-	if (unlikely(!rng_is_initialized)) {
-		struct rng_initializer rng = {
-			.done = COMPLETION_INITIALIZER(rng.done),
-			.cb = { .owner = THIS_MODULE, .func = rng_initialized_callback }
-		};
-		ret = add_random_ready_callback(&rng.cb);
-		if (!ret) {
-			ret = wait_for_completion_interruptible(&rng.done);
-			if (ret) {
-				del_random_ready_callback(&rng.cb);
-				return ret;
-			}
-		} else if (ret != -EALREADY)
-			return ret;
-		rng_is_initialized = true;
-	}
-	return 0;
-}
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 2, 0)
-/* This is a disaster. Without this API, we really have no way of
- * knowing if it's initialized. We just return that it has and hope
- * for the best... */
-static inline int wait_for_random_bytes(void)
-{
-	return 0;
-}
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0) && !defined(ISRHEL8)
-#include <linux/random.h>
-#include <linux/slab.h>
-struct rng_is_initialized_callback {
-	struct random_ready_callback cb;
-	atomic_t *rng_state;
-};
-static inline void rng_is_initialized_callback(struct random_ready_callback *cb)
-{
-	struct rng_is_initialized_callback *rdy = container_of(cb, struct rng_is_initialized_callback, cb);
-	atomic_set(rdy->rng_state, 2);
-	kfree(rdy);
-}
-static inline bool rng_is_initialized(void)
-{
-	static atomic_t rng_state = ATOMIC_INIT(0);
-
-	if (atomic_read(&rng_state) == 2)
-		return true;
-
-	if (atomic_cmpxchg(&rng_state, 0, 1) == 0) {
-		int ret;
-		struct rng_is_initialized_callback *rdy = kmalloc(sizeof(*rdy), GFP_ATOMIC);
-		if (!rdy) {
-			atomic_set(&rng_state, 0);
-			return false;
-		}
-		rdy->cb.owner = THIS_MODULE;
-		rdy->cb.func = rng_is_initialized_callback;
-		rdy->rng_state = &rng_state;
-		ret = add_random_ready_callback(&rdy->cb);
-		if (ret)
-			kfree(rdy);
-		if (ret == -EALREADY) {
-			atomic_set(&rng_state, 2);
-			return true;
-		} else if (ret)
-			atomic_set(&rng_state, 0);
-		return false;
-	}
-	return false;
-}
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 2, 0)
-/* This is a disaster. Without this API, we really have no way of
- * knowing if it's initialized. We just return that it has and hope
- * for the best... */
-static inline bool rng_is_initialized(void)
-{
-	return true;
-}
-#endif
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0) && !defined(ISOPENSUSE15)
-static inline int get_random_bytes_wait(void *buf, int nbytes)
-{
-	int ret = wait_for_random_bytes();
-	if (unlikely(ret))
-		return ret;
-	get_random_bytes(buf, nbytes);
-	return 0;
-}
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 11, 0) && !defined(ISRHEL7)
@@ -705,7 +599,8 @@ static inline void *skb_put_data(struct sk_buff *skb, const void *data, unsigned
 #endif
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)
+#if !defined(_LINUX_BYTEORDER_GENERIC_H) && LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)
+#define _LINUX_BYTEORDER_GENERIC_H
 static inline void le32_to_cpu_array(u32 *buf, unsigned int words)
 {
 	while (words--) {
