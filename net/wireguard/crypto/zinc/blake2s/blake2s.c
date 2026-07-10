@@ -18,6 +18,7 @@
 #include <linux/init.h>
 #include <linux/bug.h>
 #include <asm/unaligned.h>
+#include <linux/compiler.h>
 
 static const u32 blake2s_iv[8] = {
 	0x6A09E667UL, 0xBB67AE85UL, 0x3C6EF372UL, 0xA54FF53AUL,
@@ -60,15 +61,15 @@ static inline void blake2s_init_param(struct blake2s_state *state,
 	state->h[0] ^= param;
 }
 
-void blake2s_init(struct blake2s_state *state, const size_t outlen)
+__weak void blake2s_init(struct blake2s_state *state, const size_t outlen)
 {
 	WARN_ON(IS_ENABLED(DEBUG) && (!outlen || outlen > BLAKE2S_HASH_SIZE));
 	blake2s_init_param(state, 0x01010000 | outlen);
 	state->outlen = outlen;
 }
-EXPORT_SYMBOL(blake2s_init);
+// EXPORT_SYMBOL(blake2s_init);
 
-void blake2s_init_key(struct blake2s_state *state, const size_t outlen,
+__weak void blake2s_init_key(struct blake2s_state *state, const size_t outlen,
 		      const void *key, const size_t keylen)
 {
 	u8 block[BLAKE2S_BLOCK_SIZE] = { 0 };
@@ -81,7 +82,7 @@ void blake2s_init_key(struct blake2s_state *state, const size_t outlen,
 	blake2s_update(state, block, BLAKE2S_BLOCK_SIZE);
 	memzero_explicit(block, BLAKE2S_BLOCK_SIZE);
 }
-EXPORT_SYMBOL(blake2s_init_key);
+// EXPORT_SYMBOL(blake2s_init_key);
 
 #if defined(CONFIG_ZINC_ARCH_X86_64)
 #include "blake2s-x86_64-glue.c"
@@ -169,7 +170,7 @@ static inline void blake2s_compress(struct blake2s_state *state,
 	}
 }
 
-void blake2s_update(struct blake2s_state *state, const u8 *in, size_t inlen)
+__weak void blake2s_update(struct blake2s_state *state, const u8 *in, size_t inlen)
 {
 	const size_t fill = BLAKE2S_BLOCK_SIZE - state->buflen;
 
@@ -192,9 +193,9 @@ void blake2s_update(struct blake2s_state *state, const u8 *in, size_t inlen)
 	memcpy(state->buf + state->buflen, in, inlen);
 	state->buflen += inlen;
 }
-EXPORT_SYMBOL(blake2s_update);
+// EXPORT_SYMBOL(blake2s_update);
 
-void blake2s_final(struct blake2s_state *state, u8 *out)
+__weak void blake2s_final(struct blake2s_state *state, u8 *out)
 {
 	WARN_ON(IS_ENABLED(DEBUG) && !out);
 	blake2s_set_lastblock(state);
@@ -205,9 +206,9 @@ void blake2s_final(struct blake2s_state *state, u8 *out)
 	memcpy(out, state->h, state->outlen);
 	memzero_explicit(state, sizeof(*state));
 }
-EXPORT_SYMBOL(blake2s_final);
+// EXPORT_SYMBOL(blake2s_final);
 
-void blake2s_hmac(u8 *out, const u8 *in, const u8 *key, const size_t outlen,
+__weak void blake2s_hmac(u8 *out, const u8 *in, const u8 *key, const size_t outlen,
 		  const size_t inlen, const size_t keylen)
 {
 	struct blake2s_state state;
@@ -242,7 +243,7 @@ void blake2s_hmac(u8 *out, const u8 *in, const u8 *key, const size_t outlen,
 	memzero_explicit(x_key, BLAKE2S_BLOCK_SIZE);
 	memzero_explicit(i_hash, BLAKE2S_HASH_SIZE);
 }
-EXPORT_SYMBOL(blake2s_hmac);
+// EXPORT_SYMBOL(blake2s_hmac);
 
 #include "../selftest/blake2s.c"
 
