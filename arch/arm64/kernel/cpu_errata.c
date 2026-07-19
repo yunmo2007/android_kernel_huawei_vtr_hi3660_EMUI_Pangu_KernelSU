@@ -734,7 +734,6 @@ const struct arm64_cpu_capabilities arm64_errata[] = {
 		ERRATA_MIDR_RANGE(MIDR_CORTEX_A76, 0, 0, 2, 0),
 	},
 #endif
-#ifdef CONFIG_HARDEN_BRANCH_PREDICTOR
 	{
 		.desc = "Spectre-BHB",
 		.type = ARM64_CPUCAP_LOCAL_CPU_ERRATUM,
