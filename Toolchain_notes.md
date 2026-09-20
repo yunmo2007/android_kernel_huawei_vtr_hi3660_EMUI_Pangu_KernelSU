@@ -105,6 +105,21 @@ the intended pairing - re-extract the toolchain before trusting a release build.
   leftover) and let make rebuild it. Do not "fix" it by re-running make first -
   make considers the file up to date.
 
+- **Do not modify `out/` from Windows while building in WSL.** Both sides see the
+  same NTFS directory, but WSL caches directory state over 9P. Deleting build
+  artefacts from the Windows side leaves that cache stale, and the next `make`
+  fails with
+
+  ```
+  Assembler messages:
+  Fatal error: can't create security/keys/.tmp_request_key.o: No such file or directory
+  ```
+
+  even though the directory plainly exists. Clean up from inside WSL
+  (`rm -rf out/<dir>`, kbuild recreates the directory) and, once it has already
+  happened, resync the mount with `wsl --shutdown` from PowerShell before
+  rebuilding.
+
 - **A 0-byte generated header means an earlier step failed silently.** kbuild
   pipelines such as `nm | gen_vdso_offsets.sh | sort > vdso-offsets.h` report
   the exit status of the last stage, so a failure at the front is swallowed.
