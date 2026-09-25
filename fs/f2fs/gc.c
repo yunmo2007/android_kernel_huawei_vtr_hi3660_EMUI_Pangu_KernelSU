@@ -1405,9 +1405,9 @@ write_page:
 	fio.op = REQ_OP_WRITE;
 	fio.op_flags = REQ_SYNC;
 	fio.new_blkaddr = newaddr;
-	f2fs_submit_page_write(&fio);
-	if (fio.retry) {
-		err = -EAGAIN;
+	err = f2fs_submit_page_write(&fio);
+	if (err || fio.retry) {
+		err = err ? err : -EAGAIN;
 		if (PageWriteback(fio.encrypted_page))
 			end_page_writeback(fio.encrypted_page);
 		goto put_page_out;
