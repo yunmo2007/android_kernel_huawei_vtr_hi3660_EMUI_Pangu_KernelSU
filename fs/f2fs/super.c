@@ -993,7 +993,6 @@ static struct inode *f2fs_alloc_inode(struct super_block *sb)
 
 	/* Initialize f2fs-specific inode info */
 	atomic_set(&fi->dirty_pages, 0);
-	fi->i_current_depth = 1;
 	memset(fi->i_gc_failures, 0, sizeof(fi->i_gc_failures));
 	fi->i_advise = 0;
 	init_rwsem(&fi->i_sem);
