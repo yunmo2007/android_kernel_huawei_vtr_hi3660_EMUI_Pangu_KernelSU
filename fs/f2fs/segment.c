@@ -1382,43 +1382,38 @@ static int __submit_discard_cmd(struct f2fs_sb_info *sbi,
 					SECTOR_FROM_BLOCK(start),
 					SECTOR_FROM_BLOCK(len),
 					GFP_NOFS, 0, &bio);
-		if (err || !bio) {
+		if (!err && bio) {
+			spin_lock_irqsave(&dc->lock, flags);
+			if (last)
+				dc->state = D_SUBMIT;
+			else
+				dc->state = D_PARTIAL;
+			dc->bio_ref++;
+			spin_unlock_irqrestore(&dc->lock, flags);
+
+			atomic_inc(&dcc->issing_discard);
+			dc->issuing++;
+			list_move_tail(&dc->list, wait_list);
+
+			/* sanity check on discard range */
+			__check_sit_bitmap(sbi, lstart, lstart + len);
+
+			bio->bi_private = dc;
+			bio->bi_end_io = f2fs_submit_discard_endio;
+			bio->bi_opf |= flag;
+			submit_bio(bio);
+
+			atomic_inc(&dcc->issued_discard);
+			f2fs_update_iostat(sbi, FS_DISCARD, 1);
+		} else {
 			spin_lock_irqsave(&dc->lock, flags);
 			if (dc->state == D_PARTIAL)
 				dc->state = D_SUBMIT;
 			spin_unlock_irqrestore(&dc->lock, flags);
 
-			err = err ? err : -EIO;
-			break;
+			__remove_discard_cmd(sbi, dc);
+			err = -EIO;
 		}
-
-		/*
-		 * should keep before submission to avoid D_DONE
-		 * right away
-		 */
-		spin_lock_irqsave(&dc->lock, flags);
-		if (last)
-			dc->state = D_SUBMIT;
-		else
-			dc->state = D_PARTIAL;
-		dc->bio_ref++;
-		spin_unlock_irqrestore(&dc->lock, flags);
-
-		atomic_inc(&dcc->issing_discard);
-		dc->issuing++;
-		list_move_tail(&dc->list, wait_list);
-
-		/* sanity check on discard range */
-		__check_sit_bitmap(sbi, lstart, lstart + len);
-
-		bio->bi_private = dc;
-		bio->bi_end_io = f2fs_submit_discard_endio;
-		bio->bi_opf |= flag;
-		submit_bio(bio);
-
-		atomic_inc(&dcc->issued_discard);
-
-		f2fs_update_iostat(sbi, FS_DISCARD, 1);
 
 		lstart += len;
 		start += len;
