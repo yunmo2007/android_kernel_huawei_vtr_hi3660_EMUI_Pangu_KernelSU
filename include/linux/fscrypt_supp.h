@@ -330,6 +330,10 @@ static inline int fscrypt_prepare_symlink(struct inode *dir,
 {
 	if (IS_ENCRYPTED(dir))
 		return __fscrypt_prepare_symlink(dir, len, max_len, disk_link);
+	disk_link->name = (unsigned char *)target;
+	disk_link->len = len + 1;
+	if (disk_link->len > max_len)
+		return -ENAMETOOLONG;
 	return 0;
 }
 
