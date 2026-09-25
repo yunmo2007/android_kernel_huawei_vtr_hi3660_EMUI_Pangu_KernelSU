@@ -6,7 +6,6 @@
 
 #include <linux/ratelimit.h>
 #include <linux/delayed_call.h>
-#include <linux/fscrypto.h>
 #include "fscrypt_private.h"
 
 /**
@@ -111,11 +110,6 @@ int __fscrypt_prepare_lookup(struct inode *dir, struct dentry *dentry)
 }
 EXPORT_SYMBOL_GPL(__fscrypt_prepare_lookup);
 
-
-static void kfree_link(void *p)
-{
-	kfree(p);
-}
 
 const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,
 				unsigned int max_size,
