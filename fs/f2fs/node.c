@@ -1423,7 +1423,6 @@ page_hit:
 				printk("F2FS-fs: 0x%lx\n", dump_inode[i]);
 		}
 		set_extra_flag(sbi, EXTRA_NEED_FSCK_FLAG);
-		f2fs_bug_on(sbi, 1);
 		err = -EINVAL;
 out_err:
 		ClearPageUptodate(page);
@@ -2187,7 +2186,7 @@ static void remove_free_nid(struct f2fs_sb_info *sbi, nid_t nid)
 		kmem_cache_free(free_nid_slab, i);
 }
 
-static void scan_nat_page(struct f2fs_sb_info *sbi,
+static int scan_nat_page(struct f2fs_sb_info *sbi,
 		struct page *nat_page, nid_t start_nid, bool in_build)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
@@ -2197,7 +2196,7 @@ static void scan_nat_page(struct f2fs_sb_info *sbi,
 	int i;
 
 	if (test_bit_le(nat_ofs, nm_i->nat_block_bitmap))
-		return;
+		return 0;
 
 	__set_bit_le(nat_ofs, nm_i->nat_block_bitmap);
 	nm_i->scaned_nat_blocks++;
@@ -2209,7 +2208,8 @@ static void scan_nat_page(struct f2fs_sb_info *sbi,
 			break;
 
 		blk_addr = le32_to_cpu(nat_blk->entries[i].block_addr);
-		f2fs_bug_on(sbi, blk_addr == NEW_ADDR);
+		if (blk_addr == NEW_ADDR)
+			return -EINVAL;
 		if (blk_addr == NULL_ADDR) {
 			if (in_build) {
 				add_free_nid(sbi, start_nid, true, true);
@@ -2225,6 +2225,7 @@ static void scan_nat_page(struct f2fs_sb_info *sbi,
 			spin_unlock(&NM_I(sbi)->nid_list_lock);
 		}
 	}
+	return 0;
 }
 
 static void scan_curseg_cache(struct f2fs_sb_info *sbi)
@@ -2325,8 +2326,14 @@ static int __build_free_nids(struct f2fs_sb_info *sbi, bool sync, bool mount)
 			f2fs_msg(sbi->sb, KERN_ERR, "NAT is corrupt, run fsck to fix it");
 			return ret;
 		}
-		scan_nat_page(sbi, page, nid, true);
+		ret = scan_nat_page(sbi, page, nid, true);
 		f2fs_put_page(page, 1);
+		if (ret) {
+			up_read(&nm_i->nat_tree_lock);
+			f2fs_msg(sbi->sb, KERN_ERR,
+				"NAT is corrupt, run fsck to fix it");
+			return ret;
+		}
 
 		nid += NAT_ENTRY_PER_BLOCK;
 
