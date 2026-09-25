@@ -90,12 +90,18 @@ static int __init arm_idle_init(void)
 	 * reason to initialize the idle driver if only wfi is supported.
 	 */
 	ret = dt_init_idle_driver(drv, arm_idle_state_match, 1);
-	if (ret <= 0)
-		return ret ? : -ENODEV;
+	if (ret <= 0) {
+		ret = ret ? : -ENODEV;
+		/* no cpuidle device was registered yet, just drop the driver */
+		kfree(drv);
+		return ret;
+	}
 
 	ret = cpuidle_register_driver(drv);
 	if (ret) {
 		pr_err("Failed to register cpuidle driver\n");
+		/* registration failed, so no device cleanup is needed either */
+		kfree(drv);
 		return ret;
 	}
 
