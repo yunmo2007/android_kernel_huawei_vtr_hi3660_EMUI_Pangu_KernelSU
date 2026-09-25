@@ -520,6 +520,8 @@ typedef __le32	f2fs_hash_t;
 				F2FS_SLOT_LEN) * \
 				NR_DENTRY_IN_BLOCK + SIZE_OF_DENTRY_BITMAP))
 
+#define MIN_INLINE_DENTRY_SIZE		40	/* just include '.' and '..' entries */
+
 /* One directory entry slot representing F2FS_SLOT_LEN-sized file name */
 struct f2fs_dir_entry {
 	__le32 hash_code;	/* hash code of file name */
