@@ -4932,16 +4932,41 @@ static int build_dirty_segmap(struct f2fs_sb_info *sbi)
  * A mismatch means the curseg and the segment bitmap disagree, which is a sign of
  * corruption.  Report it and ask for fsck, but do not fail the mount: refusing to
  * mount here is what turns a recoverable inconsistency into an unbootable device.
+ *
+ * Only the six on-disk logs are checked here.  CURSEG_FRAGMENT_DATA is an
+ * in-memory-only log which restore_curseg_summaries() never fills in, so its
+ * ->segno stays NULL_SEGNO and must never be looked up in the SIT.  Note that
+ * upstream's open-coded "NO_CHECK_TYPE" bound is only equivalent to
+ * NR_CURSEG_TYPE on upstream, where this extra log type does not exist.
  */
 static void sanity_check_curseg(struct f2fs_sb_info *sbi)
 {
 	int i;
 
-	for (i = 0; i < NO_CHECK_TYPE; i++) {
+	for (i = 0; i < NR_CURSEG_TYPE; i++) {
 		struct curseg_info *curseg = CURSEG_I(sbi, i);
-		struct seg_entry *se = get_seg_entry(sbi, curseg->segno);
+		struct seg_entry *se;
 		unsigned int blkofs = curseg->next_blkoff;
 		bool inconsistent = false;
+
+		if (curseg->segno >= MAIN_SEGS(sbi)) {
+			f2fs_msg(sbi->sb, KERN_ERR,
+				"Invalid segment number in current segment, "
+				"logtype:%u, segno:%u", i, curseg->segno);
+			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			continue;
+		}
+
+		if (blkofs >= sbi->blocks_per_seg) {
+			f2fs_msg(sbi->sb, KERN_ERR,
+				"Invalid next block offset in current segment, "
+				"logtype:%u, segno:%u, next_blkoff:%u",
+				i, curseg->segno, blkofs);
+			set_sbi_flag(sbi, SBI_NEED_FSCK);
+			continue;
+		}
+
+		se = get_seg_entry(sbi, curseg->segno);
 
 		if (f2fs_test_bit(blkofs, se->cur_valid_map))
 			inconsistent = true;
