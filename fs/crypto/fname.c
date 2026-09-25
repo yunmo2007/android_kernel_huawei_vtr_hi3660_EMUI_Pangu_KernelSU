@@ -12,7 +12,6 @@
 
 #include <linux/scatterlist.h>
 #include <linux/ratelimit.h>
-#include <linux/fscrypto.h>
 #include "fscrypt_private.h"
 
 /**
@@ -484,9 +483,10 @@ int __fscrypt_encrypt_symlink(struct inode *inode, const char *target,
 	int err;
 	struct fscrypt_symlink_data *sd;
 	unsigned int ciphertext_len;
-	struct fscrypt_str iname, oname;
+	struct qstr iname;
+	struct fscrypt_str oname;
 
-	iname.name = (unsigned char *)target;
+	iname.name = target;
 	iname.len = len;
 
 	err = fscrypt_require_key(inode);
