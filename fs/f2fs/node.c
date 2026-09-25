@@ -1393,7 +1393,6 @@ page_hit:
 				printk("F2FS-fs: 0x%lx\n", dump_inode[i]);
 		}
 		set_extra_flag(sbi, EXTRA_NEED_FSCK_FLAG);
-		f2fs_bug_on(sbi, 1);
 		err = -EINVAL;
 out_err:
 		ClearPageUptodate(page);
