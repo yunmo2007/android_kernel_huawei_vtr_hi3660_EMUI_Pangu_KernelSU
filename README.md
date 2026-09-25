@@ -1,23 +1,26 @@
-# Pangu_Kernel 4.9.200 示例内核-Develop分支
-## 前情提要：
-> [!NOTE]
-> 此分支的页面将会经常更新！以展示最新的开发进度！\
-> 如需使用最近的补丁请将本仓库拉取到本地后cherry-pick相对应的commit id即可合并更新！
+# Pangu_Kernel 4.9.337 - ACK补丁分支
+> [!TIP]
+> 此分支的页面已经基本固定，除非有大幅度更改，否则不会添加更多的修改。
 
-> [!WARNING]
-> **技术预览版本**\
-> 此版本内核正处于内核升级开发-[技术预览版本]\
-> 同时作为自定义内核，与官方内核相比有许多不稳定因素！\
-> 相关功能正在尝试添加，问题正在尝试修复
+> [!IMPORTANT]
+> **长期支持版本**\
+> 内核完成 Linux / Android Common Kernel 4.9 分支的补丁合入\
+> 作为首个全补丁正式公开版本获得 长期支持
+
+> [!CAUTION]
+> 当前依旧是非官方的 自定义 内核，与官方内核相比有许多不稳定因素！\
+> 相关功能正在尝试添加，问题正在尝试修复，欢迎在 Issue 中提出你的看法或者反馈你遇到的问题。
 
 > [!NOTE]
-> 此版本内核不参与自动构建，仅供内核实例展示，含有相关git记录\
-> 此示例内核分支在 [9.0-200](https://github.com/yunmo2007/android_kernel_huawei_vtr_hi3660_EMUI_Pangu_KernelSU/tree/9.0-200) 中，此分支是其开发分支，用于此版本及以后的升级。
+> 此版本内核参与自动构建（原始，KSU），含有相关git记录。
 
 ***
-## 内核所支持的机型：
+## 支持机型：
 P10版：P10，P10Plus \
-V9版：荣耀9，8Pro（V9），Nova2S，平板M5(krin960)，Mate9（Pro），Nova2（初步支持）
+V9版：荣耀9，8Pro（V9），Nova2S，平板M5(krin960)，Mate9（Pro）
+
+额外说明：\
+Nova2S 因为未知原因当前无法获取相关日志，因此暂时无法获得相关支持。
 > [!WARNING]
 > 此版本的内核适用于 EMUI9.0/GSI \
 > 不同版本之间的设备驱动版本不同，请不要混刷，否则会出现黑屏和功能无法使用！\
@@ -25,23 +28,30 @@ V9版：荣耀9，8Pro（V9），Nova2S，平板M5(krin960)，Mate9（Pro），N
 
 *** 
 ## Release版本说明：
-分为两个压缩包，内部为历史版本构建（只构建了V9版本，P10版本需要自行构建），如有需要的可以自行下载测试
+V9，P10 已经全部构建，如有需要的可以自行下载测试。
  > 解压后带enforcing的版本刷入后开机SELinux为强制(严格)模式。带permissive的版本刷入后开机SELinux为宽容模式。
 
 ***
 ## 此版本内核存在的问题：
  + 在使用[adb]连接设备时[/]目录下的“ls”命令中出现部分SELinux权限问题\
- 缓解方案：添加SELiunx放行规则（这里使用magiskpolicy）\
- magiskpolicy --live \ \
-  "allow shell rootfs file { getattr open read }" \ \
-  "allow shell rootfs dir { getattr search read }" \ \
-  "allow shell modem_log_file dir { getattr search read }" \ \
-  "allow shell teecd_data_file dir { getattr search read }" \ \
+ 缓解方案：添加SELiunx放行规则（这里使用magiskpolicy）
+```
+ magiskpolicy --live \
+  "allow shell rootfs file { getattr open read }" \
+  "allow shell rootfs dir { getattr search read }" \
+  "allow shell modem_log_file dir { getattr search read }" \
+  "allow shell teecd_data_file dir { getattr search read }" \
   "allow shell init_exec file getattr"
- + 使用Apatch修补版本后只能使用superuser相关，无法挂载模块
+```
+> [!TIP]
+> 此问题是Android内部问题，并不是内核问题，需要用户空间的修复。
+
+ + 使用Apatch修补版本后只能使用superuser相关，无法挂载模块。
+> [!TIP]
+> 请尝试更新的版本...对于Apatch的修补机制暂时没懂...
  + 以及其他未发现的问题...
 
-
+***  
 # 额外文档
 + 一些过往忽略的补丁
 1. 补丁忽略说明[文件](https://github.com/yunmo2007/android_kernel_huawei_vtr_hi3660_EMUI_Pangu_KernelSU/blob/9.0-200_develop/Ignored_patches.md)
@@ -68,6 +78,7 @@ V9版：荣耀9，8Pro（V9），Nova2S，平板M5(krin960)，Mate9（Pro），N
  + [rsuntk](https://github.com/rsuntk) / [KernelSU-legacy](https://github.com/rsuntk/KernelSU):解决了KernelSU在5系内核之前的支持，并且使项目转移到KernelSU-legacy。
  + [ReSukiSU](https://github.com/ReSukiSU) / [ReSukiSU](https://github.com/ReSukiSU/ReSukiSU):解决了KernelSU在5系内核之前的支持，并且使项目转移到ReSukiSU。
  + [simonpunk](https://gitlab.com/simonpunk) / [Susfs](https://gitlab.com/simonpunk/susfs4ksu):新隐藏方式的作者（结合Susfs花费了很久的时间）。
+ + 感谢 DeepSeek，Hy4 Preview 等LLM的支持与辅助编写，使得项目可以快速的推进
 
 ***
 #### 滑稽  
