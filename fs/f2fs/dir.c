@@ -407,7 +407,7 @@ struct page *f2fs_init_inode_metadata(struct inode *inode, struct inode *dir,
 		if (IS_ERR(page))
 			return page;
 
-		set_cold_node(inode, page);
+		set_cold_node(page, S_ISDIR(inode->i_mode));
 	}
 
 	if (new_name) {

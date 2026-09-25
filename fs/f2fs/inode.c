@@ -560,7 +560,7 @@ void f2fs_update_inode(struct inode *inode, struct page *node_page)
 	}
 
 	__set_inode_rdev(inode, ri);
-	set_cold_node(inode, node_page);
+	set_cold_node(node_page, S_ISDIR(inode->i_mode));
 
 	/* deleted inode */
 	if (inode->i_nlink == 0)
