@@ -2007,7 +2007,10 @@ static inline void disable_nat_bits(struct f2fs_sb_info *sbi, bool lock)
 {
 	unsigned long flags;
 
-	set_bit(SBI_NEED_FSCK, &sbi->s_flag);
+	/*
+	 * Re-enabling nat_bits would need fsck.f2fs, which costs far too much
+	 * to trigger from here; rely on a regular fsck or an unclean shutdown.
+	 */
 
 	if (lock)
 		spin_lock_irqsave(&sbi->cp_lock, flags);
