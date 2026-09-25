@@ -135,3 +135,58 @@ the intended pairing - re-extract the toolchain before trusting a release build.
   in case (for example `net/netfilter/xt_DSCP.c` vs `xt_dscp.c`). On a
   case-insensitive filesystem (Windows, `/mnt/d`) they overwrite each other and
   `git status` never goes clean. Build on a case-sensitive filesystem.
+
+### Importance: The following content is generated using the AILLM tool!
+
+## 3. The Windows checkout refuses to unlink source files
+
+Observed on the `Z:` checkout (and on the main repo too): git operations that
+replace a file fail with
+
+```
+error: unable to unlink old 'fs/proc/base.c': Permission denied
+```
+
+even though the file is `-rw-r--r--` and not read-only. It hits `git revert`,
+`git checkout`, `git reset --hard`, `git apply`, `git rm` and `git stash`.
+
+Deleting a file is refused as well: `os.remove`, `git rm`, `mv` and
+PowerShell `Remove-Item -Force` all fail with Permission denied.
+
+### Workaround
+
+Write the file in place instead of replacing it. `open(path, 'w')` (truncate +
+write) works fine, so:
+
+- **To revert a commit**: parse `git show --format= <sha>` and reverse-apply it
+  hunk by hunk in Python, then write the result back.
+- **To restore a file from HEAD**: read the blob (`git show HEAD:<path>`) and
+  write it over the worktree file.
+- **To change HEAD without touching the worktree**: `git reset --mixed <sha>`
+  (updates the index and ref only, no file replacement).
+
+Scripts for the first two live outside the tree in `ack_merge/`:
+`pygit_revert.py` (reverse-apply, verifies context first) and
+`restore_head.py` (restore files from a ref).
+
+### Also: this checkout may sit in a stale sequencer state
+
+`git status` can report "Cherry-pick currently in progress" with a clean tree
+and no `CHERRY_PICK_HEAD`. `git cherry-pick --quit` clears it without touching
+anything.
+
+## 4. Link-time-only breakage after a merge
+
+Two classes of mistake compile cleanly (implicit declaration is only a warning)
+and surface at `vmlinux` link:
+
+- **OEM renames.** This tree prefixes many f2fs helpers with `f2fs_` where
+  upstream has no prefix: `f2fs_get_node_info` (not `get_node_info`),
+  `f2fs_do_replace_block` (not `__f2fs_replace_block`), `f2fs_sanity_check_ckpt`
+  (not `sanity_check_ckpt`). Grep for the OEM spelling before committing a
+  patch that calls one.
+- **Per-filesystem config switches.** `CONFIG_FS_ENCRYPTION` and
+  `CONFIG_EXT4_FS_ENCRYPTION` are separate symbols. This tree sets the former
+  but not the latter, so `fs/ext4/ext4.h` includes `fscrypt_notsupp.h`. Any
+  fscrypt helper added to `fscrypt_supp.h` also needs a stub in
+  `fscrypt_notsupp.h`, or ext4 fails to link.
