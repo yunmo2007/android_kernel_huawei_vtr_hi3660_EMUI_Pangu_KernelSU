@@ -105,6 +105,7 @@ blk_flush_async_support:
 	.file 2 "/mnt/disk/jenkins/ci/workspace/chipset_release_960_xloader/opensource/component_code/vendor/huawei/extra/build/build_script/kirin_kernel_release/kernel/include/linux/blkdev.h"
 	.loc 2 1233 0
 	ldr	x0, [x0,168]
+	cbz	x0, .Lhisi_flush_skip
 .LVL7:
 .LBE94:
 .LBE93:
@@ -112,6 +113,9 @@ blk_flush_async_support:
 	ldr	x0, [x0,1048]
 	.loc 1 234 0
 	ldrb	w0, [x0,1160]
+	ret
+.Lhisi_flush_skip:
+	mov	w0, 0
 	ret
 	.cfi_endproc
 .LFE2972:
@@ -886,6 +890,16 @@ hisi_blk_queue_async_flush_init:
 	mov	x19, x0
 	stp	x21, x22, [sp,32]
 	stp	x23, x24, [sp,48]
+	/* OEM .data left all_flush_q_mutex uninitialized (magic == 0); initialize it
+	   via the kernel API so the DEBUG_MUTEXES l->magic != l check passes. */
+	adrp	x0, all_flush_q_mutex
+	add	x0, x0, :lo12:all_flush_q_mutex
+	adrp	x1, .Lflush_mutex_name
+	add	x1, x1, :lo12:.Lflush_mutex_name
+	adrp	x2, all_flush_q_mutex_key
+	add	x2, x2, :lo12:all_flush_q_mutex_key
+	bl	__mutex_init
+	mov	x0, x19
 	.cfi_offset 21, -32
 	.cfi_offset 22, -24
 	.cfi_offset 23, -16
@@ -38780,3 +38794,12 @@ __kstrtab_blk_power_off_flush:
 	.string	"rq_timed_out_fn"
 	.ident	"GCC: (GNU) 4.9.x 20150123 (prerelease)"
 	.section	.note.GNU-stack,"",%progbits
+	.section	.rodata,"a",%progbits
+	.align	3
+.Lflush_mutex_name:
+	.asciz	"all_flush_q_mutex"
+
+	.bss
+	.align	3
+all_flush_q_mutex_key:
+	.zero	8

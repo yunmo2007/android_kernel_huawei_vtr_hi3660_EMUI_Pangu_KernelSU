@@ -1617,6 +1617,16 @@ hisi_bkops_enable:
 	mov	x19, x1
 	mov	x24, x0
 	mov	x25, x2
+	/* OEM .data left bkops_lock uninitialized (magic == 0); initialize it via the
+	   kernel API so the DEBUG_MUTEXES l->magic != l check passes and lockdep tracks it. */
+	adrp	x0, bkops_lock
+	add	x0, x0, :lo12:bkops_lock
+	adrp	x1, .Lbkops_lock_name
+	add	x1, x1, :lo12:.Lbkops_lock_name
+	adrp	x2, bkops_lock_key
+	add	x2, x2, :lo12:bkops_lock_key
+	bl	__mutex_init
+	mov	x0, x24
 	.loc 1 465 0
 	bl	hisi_blk_get_lld
 .LVL164:
@@ -42260,3 +42270,12 @@ hisi_bkops_inited:
 	.string	"kmalloc"
 	.ident	"GCC: (GNU) 4.9.x 20150123 (prerelease)"
 	.section	.note.GNU-stack,"",%progbits
+	.section	.rodata,"a",%progbits
+	.align	3
+.Lbkops_lock_name:
+	.asciz	"bkops_lock"
+
+	.bss
+	.align	3
+bkops_lock_key:
+	.zero	8
