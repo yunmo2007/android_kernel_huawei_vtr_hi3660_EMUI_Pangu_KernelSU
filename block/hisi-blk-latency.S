@@ -1211,6 +1211,7 @@ hisi_blk_latency_bio_endio_func:
 	str	xzr, [x19,104]
 	.loc 1 146 0
 	cbnz	w0, .L128
+.Lhisi_lat_endio_skip:
 	.loc 1 162 0
 	ldp	x19, x20, [sp,16]
 	.cfi_remember_state
@@ -1282,6 +1283,7 @@ hisi_blk_latency_bio_endio_func:
 	.file 7 "/mnt/disk/jenkins/ci/workspace/chipset_release_960_xloader/opensource/component_code/vendor/huawei/extra/build/build_script/kirin_kernel_release/kernel/include/linux/blkdev.h"
 	.loc 7 1233 0
 	ldr	x1, [x1,168]
+	cbz	x1, .Lhisi_lat_endio_skip
 	ldr	x20, [x1,1048]
 .LBE253:
 .LBE252:
@@ -1426,6 +1428,7 @@ hisi_blk_latency_bio_submit_func:
 .LBB312:
 	.loc 7 1233 0
 	ldr	x1, [x1,168]
+	cbz	x1, .L130
 	ldr	x21, [x1,1048]
 .LBE312:
 .LBE311:

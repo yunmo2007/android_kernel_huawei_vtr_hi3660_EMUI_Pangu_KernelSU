@@ -1000,6 +1000,7 @@ blk_busy_idle_event_unsubscriber:
 	.file 5 "/mnt/disk/jenkins/ci/workspace/chipset_release_960_xloader/opensource/component_code/vendor/huawei/extra/build/build_script/kirin_kernel_release/kernel/include/linux/blkdev.h"
 	.loc 5 1233 0
 	ldr	x0, [x0,168]
+	cbz	x0, .L67
 .LVL101:
 .LBE205:
 .LBE204:
@@ -1318,6 +1319,7 @@ blk_busy_idle_event_subscriber:
 .LBB231:
 	.loc 5 1233 0
 	ldr	x0, [x0,168]
+	cbz	x0, .L94
 .LVL136:
 .LBE231:
 .LBE230:
@@ -2201,6 +2203,7 @@ hisi_blk_busy_idle_check_bio_endio:
 .LBB274:
 	.loc 5 1233 0
 	ldr	x0, [x0,168]
+	cbz	x0, .L171
 	ldr	x0, [x0,1048]
 .LVL233:
 .L173:

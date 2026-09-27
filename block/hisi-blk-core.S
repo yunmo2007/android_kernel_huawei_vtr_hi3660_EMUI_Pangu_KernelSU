@@ -1131,12 +1131,14 @@ hisi_blk_generic_make_request_check:
 	.loc 1 364 0
 	mov	x19, x0
 	ldr	x0, [x0,8]
+	cbz	x0, .Lhisi_gmr_skip
 .LVL118:
 .LBB171:
 .LBB172:
 	.file 2 "/mnt/disk/jenkins/ci/workspace/chipset_release_960_xloader/opensource/component_code/vendor/huawei/extra/build/build_script/kirin_kernel_release/kernel/include/linux/blkdev.h"
 	.loc 2 1233 0
 	ldr	x0, [x0,168]
+	cbz	x0, .Lhisi_gmr_skip
 	ldr	x20, [x0,1048]
 .LBE172:
 .LBE171:
@@ -1191,6 +1193,11 @@ hisi_blk_generic_make_request_check:
 	.cfi_restore 29
 	.cfi_restore 30
 	.cfi_def_cfa 31, 0
+	ret
+.Lhisi_gmr_skip:
+	mov	w0, 0
+	ldp	x19, x20, [sp,16]
+	ldp	x29, x30, [sp], 32
 	ret
 	.cfi_endproc
 .LFE2981:
@@ -2086,9 +2093,12 @@ hisi_blk_check_partition_done:
 .LVL195:
 	.loc 1 557 0
 	ldr	x0, [x0,1048]
+	cbz	x0, .Lhisi_cpd_skip
 .LVL196:
 	strb	w1, [x0,1024]
 	.loc 1 558 0
+	ret
+.Lhisi_cpd_skip:
 	ret
 	.cfi_endproc
 .LFE2999:
