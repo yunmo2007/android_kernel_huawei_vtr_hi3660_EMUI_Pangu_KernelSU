@@ -634,6 +634,31 @@ mutex_lock_nested(struct mutex *lock, unsigned int subclass)
 
 EXPORT_SYMBOL_GPL(mutex_lock_nested);
 
+/*
+ * Provide a real mutex_lock() symbol for callers that cannot use the
+ * <linux/mutex.h> macro -- assembly (.S) objects and any out-of-tree object
+ * built without macro expansion.
+ *
+ * With CONFIG_DEBUG_LOCK_ALLOC set, <linux/mutex.h> turns mutex_lock into a
+ * macro expanding to mutex_lock_nested(lock, 0), so the literal symbol
+ * disappears and those callers fail to link with "undefined reference to
+ * mutex_lock".  This delegating definition restores the symbol; it is
+ * semantically identical to the macro (subclass 0) and keeps full lockdep
+ * tracking.
+ *
+ * MUST stay conditional: without CONFIG_DEBUG_LOCK_ALLOC no such macro exists
+ * and mutex_lock() is already defined above in this file, so compiling this
+ * unconditionally would be a duplicate definition and fail the link.
+ */
+#ifdef CONFIG_DEBUG_LOCK_ALLOC
+#undef mutex_lock
+void __sched mutex_lock(struct mutex *lock)
+{
+	mutex_lock_nested(lock, 0);
+}
+EXPORT_SYMBOL(mutex_lock);
+#endif
+
 void __sched
 _mutex_lock_nest_lock(struct mutex *lock, struct lockdep_map *nest)
 {
