@@ -22,6 +22,8 @@
 #include <linux/mod_devicetable.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
+#include <linux/topology.h>
+#include <linux/cpufreq.h>
 #include <linux/hisi/hisi_mailbox.h>
 #include <linux/hisi/hisi_irq_affinity.h>
 #include <linux/kern_levels.h>
@@ -57,7 +59,78 @@
 #define NO_FUNC_CONFIG				(0 << 0)
 
 /* Optimize interrupts assignment */
+/*
+ * Fallback only.  Which core actually takes the mailbox interrupts is resolved
+ * at registration time by ipc_irq_target_cpu(): every shared peripheral
+ * interrupt keeps the GIC route it was given at setup, which is the lowest
+ * numbered CPU in its affinity mask, so cpu0 ends up carrying ~13.5k IRQ/s
+ * while cpu1-cpu7 see none of it.  The mailbox receive bottom half is a
+ * tasklet, so the HIFI audio IPC queues behind all of that and hisi_pcm_isr_
+ * handle() starts reporting avail(0) < rt_period_size.  Leaving the choice to
+ * registration time also keeps it correct if the SoC ever gains a different
+ * cluster layout, and lets you try a specific core without rebuilding:
+ *
+ *     ipc_irq_affinity=<cpu>      take that CPU when it is online
+ *     ipc_irq_affinity=1          restore the behaviour of this define
+ */
 #define IPC_IRQ_AFFINITY_CPU			(1)
+
+static int ipc_irq_affinity_cpu = -1;
+
+static int __init ipc_irq_affinity_setup(char *str)
+{
+	int cpu;
+
+	if (kstrtoint(str, 0, &cpu) == 0 && cpu >= 0 && cpu < nr_cpu_ids)
+		ipc_irq_affinity_cpu = cpu;
+	else
+		pr_warn("ipc_irq_affinity: ignoring invalid cpu '%s'\n", str);
+
+	return 1;
+}
+__setup("ipc_irq_affinity=", ipc_irq_affinity_setup);
+
+static int ipc_irq_target_cpu(void)
+{
+	unsigned int best_freq = 0;
+	int cpu, best = -1;
+	int first = -1, off_cluster = -1;
+	int cpu0_cluster;
+
+	if (ipc_irq_affinity_cpu >= 0)
+		return ipc_irq_affinity_cpu;
+
+	cpu0_cluster = topology_physical_package_id(0);
+
+	for_each_online_cpu(cpu) {
+		unsigned int freq;
+
+		if (cpu == 0)
+			continue;
+
+		if (first < 0)
+			first = cpu;
+
+		/* Anything outside cpu0's cluster is worth having even if
+		 * cpufreq has not published its policies yet at probe time. */
+		if (off_cluster < 0 &&
+		    topology_physical_package_id(cpu) != cpu0_cluster)
+			off_cluster = cpu;
+
+		freq = cpufreq_quick_get_max(cpu);
+		if (freq > best_freq) {
+			best_freq = freq;
+			best = cpu;
+		}
+	}
+
+	if (best < 0)
+		best = off_cluster;
+	if (best < 0)
+		best = first;
+
+	return best >= 0 ? best : IPC_IRQ_AFFINITY_CPU;
+}
 
 #define SYS_RPROC_NUMBER 0x9
 
@@ -800,7 +873,7 @@ static int hisi_mdev_irq_request(struct hisi_mbox_device *mdev, irq_handler_t ha
 				goto out;
 			}
 
-			hisi_irqaffinity_register(priv->irq, IPC_IRQ_AFFINITY_CPU);
+			hisi_irqaffinity_register(priv->irq, ipc_irq_target_cpu());
 		}
 	} else if (priv->idev->cmbox_info->cmbox_gic_2_irq == priv->irq) {
 		if (!priv->idev->cmbox_info->gic_2_irq_requested++) {
@@ -821,7 +894,7 @@ static int hisi_mdev_irq_request(struct hisi_mbox_device *mdev, irq_handler_t ha
 				goto out;
 			}
 
-			hisi_irqaffinity_register(priv->irq, IPC_IRQ_AFFINITY_CPU);
+			hisi_irqaffinity_register(priv->irq, ipc_irq_target_cpu());
 		}
 	} else {
 		#if LINUX_VERSION_CODE < KERNEL_VERSION(4,1,0)
@@ -840,7 +913,7 @@ static int hisi_mdev_irq_request(struct hisi_mbox_device *mdev, irq_handler_t ha
 			goto out;
 		}
 
-		hisi_irqaffinity_register(priv->irq, IPC_IRQ_AFFINITY_CPU);
+		hisi_irqaffinity_register(priv->irq, ipc_irq_target_cpu());
 	}
 
 out:
