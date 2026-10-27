@@ -886,10 +886,32 @@ static void update_tasks_cpumask(struct cpuset *cs)
 {
 	struct css_task_iter it;
 	struct task_struct *task;
+	bool top_cs = cs == &top_cpuset;
 
 	css_task_iter_start(&cs->css, &it);
-	while ((task = css_task_iter_next(&it)))
+	while ((task = css_task_iter_next(&it))) {
+		/*
+		 * Percpu kthreads in top_cpuset are ignored, and so are the
+		 * workers of per-cpu worker pools: their affinity belongs
+		 * to the pool, not to the cpuset.  Moving one is how a
+		 * kworker ends up running on a CPU its pool is not on,
+		 * which trips the workqueue's pool->cpu assertion and
+		 * leaves whatever that worker was serving unserviced.  On
+		 * this device that worker feeds the charger watchdog.
+		 *
+		 * PF_WQ_WORKER on its own is not enough: unbound workers
+		 * carry it too, and those are meant to follow the cpuset.
+		 * What separates the two is the width of the mask - a
+		 * per-cpu pool pins its workers to a single CPU, while an
+		 * unbound pool hands them the whole unbound cpumask.
+		 */
+		if (top_cs && (task->flags & PF_KTHREAD) &&
+		    (kthread_is_per_cpu(task) ||
+		     ((task->flags & PF_WQ_WORKER) &&
+		      task->nr_cpus_allowed == 1)))
+			continue;
 		set_cpus_allowed_ptr(task, cs->effective_cpus);
+	}
 	css_task_iter_end(&it);
 }
 

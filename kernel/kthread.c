@@ -390,6 +390,28 @@ void kthread_bind(struct task_struct *p, unsigned int cpu)
 EXPORT_SYMBOL(kthread_bind);
 
 /**
+ * kthread_is_per_cpu - is the given kthread pinned to a specific CPU?
+ * @p: task_struct of a kthread
+ *
+ * Return: true if @p has been bound to a single CPU by kthread_bind() or
+ * kthread_create_on_cpu(), false otherwise (or if @p isn't a kthread).
+ *
+ * Note: ->vfork_done points to &kthread.exited for kthreads only, it must
+ * be checked before doing the container_of() done by to_kthread().
+ */
+bool kthread_is_per_cpu(struct task_struct *p)
+{
+	struct kthread *kthread;
+
+	if (!(p->flags & PF_KTHREAD) || !p->vfork_done)
+		return false;
+
+	kthread = to_kthread(p);
+
+	return test_bit(KTHREAD_IS_PER_CPU, &kthread->flags);
+}
+
+/**
  * kthread_create_on_cpu - Create a cpu bound kthread
  * @threadfn: the function to run until signal_pending(current).
  * @data: data ptr for @threadfn.
