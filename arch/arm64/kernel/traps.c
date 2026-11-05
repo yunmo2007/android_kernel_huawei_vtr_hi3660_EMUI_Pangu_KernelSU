@@ -696,6 +696,36 @@ asmlinkage void bad_el0_sync(struct pt_regs *regs, int reason, unsigned int esr)
 	force_sig_info(info.si_signo, &info, current);
 }
 
+/*
+ * EL0 SError: an asynchronous external abort reported while userspace was
+ * running.  The abort is not necessarily caused by this task, but it is
+ * the only context we can signal, and killing it is preferable to taking
+ * down the device: the same abort has been seen every few days on this
+ * platform with no accompanying memory corruption.
+ *
+ * Log it at KERN_CRIT so the next occurrence is still diagnosable - the
+ * pc tells us which mapping the task was in when the abort was delivered.
+ * instruction_pointer() reads the saved EL0 pc, which is also correct for
+ * a 32-bit task.
+ */
+asmlinkage void do_el0_serror(struct pt_regs *regs, unsigned int esr)
+{
+	siginfo_t info;
+	void __user *pc = (void __user *)instruction_pointer(regs);
+
+	pr_crit("SError from EL0, ESR=0x%08x, pc=%p\n", esr, pc);
+
+	info.si_signo = SIGBUS;
+	info.si_errno = 0;
+	info.si_code  = BUS_ADRERR;
+	info.si_addr  = pc;
+
+	current->thread.fault_address = 0;
+	current->thread.fault_code = 0;
+
+	force_sig_info(SIGBUS, &info, current);
+}
+
 void __pte_error(const char *file, int line, unsigned long val)
 {
 	pr_err("%s:%d: bad pte %016lx.\n", file, line, val);

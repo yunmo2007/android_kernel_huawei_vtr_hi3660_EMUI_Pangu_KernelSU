@@ -652,10 +652,30 @@ END(vectors)
  */
 	.macro	inv_entry, el, reason, regsize = 64
 	kernel_entry \el, \regsize
+	.if	\el == 0 && \reason == BAD_ERROR
+	/*
+	 * An SError taken from EL0 is an asynchronous external abort.  The
+	 * CPU cannot attribute it to an instruction, and nothing in the
+	 * kernel is corrupt: only the task that happened to be running
+	 * when the abort was reported is affected.  Hand it a SIGBUS and
+	 * return to userspace instead of panicking the whole device.
+	 *
+	 * do_el0_serror(struct pt_regs *regs, unsigned int esr) takes its
+	 * arguments in x0/x1.  kernel_entry does not put sp there, so set
+	 * both explicitly - the OEM version only set x2, which left regs
+	 * holding the userspace x0 and made the handler dereference a bogus
+	 * pt_regs (the "mysterious second fault" behind removing it).
+	 */
+	mov	x0, sp
+	mrs	x1, esr_el1
+	bl	do_el0_serror
+	b	ret_to_user
+	.else
 	mov	x0, sp
 	mov	x1, #\reason
 	mrs	x2, esr_el1
 	b	bad_mode
+	.endif
 	.endm
 
 el0_sync_invalid:
