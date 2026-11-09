@@ -82,6 +82,25 @@
 /* ISS field definitions shared by different classes */
 #define ESR_ELx_WNR		(UL(1) << 6)
 
+/*
+ * Asynchronous Error Type and Implementation Defined Status, from later
+ * arm64 kernels. They are only meaningful when the CPU implements the RAS
+ * extension and ESR_ELx_IDS is clear. On this ARMv8.0 platform IDS is set
+ * and the remaining ISS bits are implementation defined; the definitions
+ * are kept so the SError handler can say so explicitly instead of silently
+ * mis-decoding them.
+ */
+#define ESR_ELx_IDS_SHIFT	(24)
+#define ESR_ELx_IDS		(UL(1) << ESR_ELx_IDS_SHIFT)
+#define ESR_ELx_AET_SHIFT	(10)
+#define ESR_ELx_AET		(UL(0x7) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_AET_UC		(UL(0) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_AET_UEU		(UL(1) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_AET_UEO		(UL(2) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_AET_UER		(UL(3) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_AET_CE		(UL(6) << ESR_ELx_AET_SHIFT)
+#define ESR_ELx_FSC_SERROR	(0x11)
+
 /* Shared ISS field definitions for Data/Instruction aborts */
 #define ESR_ELx_EA		(UL(1) << 9)
 #define ESR_ELx_S1PTW		(UL(1) << 7)
