@@ -712,13 +712,67 @@ asmlinkage void do_el0_serror(struct pt_regs *regs, unsigned int esr)
 {
 	siginfo_t info;
 	void __user *pc = (void __user *)instruction_pointer(regs);
+	unsigned long aet;
+	const char *severity;
+	u64 far;
 
+	/* Keep this exact prefix: the on-device capture daemon matches it. */
 	pr_crit("SError from EL0, ESR=0x%08x, pc=%p\n", esr, pc);
+
+	aet = (esr & ESR_ELx_AET) >> ESR_ELx_AET_SHIFT;
+	if (esr & ESR_ELx_IDS) {
+		severity = "implementation defined (IDS=1)";
+	} else {
+		switch (esr & ESR_ELx_AET) {
+		case ESR_ELx_AET_UC:
+			severity = "UC (uncontainable)";
+			break;
+		case ESR_ELx_AET_UEU:
+			severity = "UEU (uncorrected unrecoverable)";
+			break;
+		case ESR_ELx_AET_UEO:
+			severity = "UEO (restartable)";
+			break;
+		case ESR_ELx_AET_UER:
+			severity = "UER (uncorrected recoverable)";
+			break;
+		case ESR_ELx_AET_CE:
+			severity = "CE (corrected)";
+			break;
+		default:
+			severity = "unknown AET";
+			break;
+		}
+	}
+
+	pr_crit("SError: CPU%d EC=0x%02x (%s) IL=%d IDS=%d AET=0x%lx (%s) "
+		"FSC=0x%lx ISS=0x%06lx\n",
+		smp_processor_id(), (unsigned int)ESR_ELx_EC(esr),
+		esr_get_class_string(esr), !!(esr & ESR_ELx_IL),
+		!!(esr & ESR_ELx_IDS), aet, severity,
+		(unsigned long)(esr & ESR_ELx_FSC),
+		(unsigned long)(esr & ESR_ELx_ISS_MASK));
+
+	/*
+	 * FAR_EL1 is not valid for an asynchronous abort. It is printed
+	 * only to make that explicit and to leave a complete snapshot.
+	 */
+	far = read_sysreg(far_el1);
+	pr_crit("SError: FAR_EL1=0x%016llx (not valid for an asynchronous abort)\n",
+		(unsigned long long)far);
+	__show_regs(regs);
+	pr_crit("SError: pc is where the abort was reported, not the faulting "
+		"address; platform error registers are needed to find the source\n");
 
 	info.si_signo = SIGBUS;
 	info.si_errno = 0;
 	info.si_code  = BUS_ADRERR;
-	info.si_addr  = pc;
+	/*
+	 * An asynchronous abort has no faulting address. The old code used
+	 * pc here, which made the SIGBUS tombstone report a bogus fault addr
+	 * equal to a valid instruction in a read-only mapping.
+	 */
+	info.si_addr  = NULL;
 
 	current->thread.fault_address = 0;
 	current->thread.fault_code = 0;
