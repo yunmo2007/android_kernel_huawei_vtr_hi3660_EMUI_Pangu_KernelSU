@@ -42,7 +42,18 @@ static int axi_cluster1_irq_num;
 
 static irqreturn_t irq_handler_axierr_A53(int irq, void *dev_id)
 {
-	pr_err("AXI or CHI asynchronous error has occurred!!\n");
+	u64 l2ectlr;
+
+	/*
+	 * Dump the platform error register before clearing it. The old code
+	 * only cleared L2ECTLR_EL1, so a real AXI/CHI abort left no evidence
+	 * of its cause behind. Upstream arm64 diagnostics cannot help here:
+	 * this is a HiSilicon-private register on an ARMv8.0 CPU without RAS.
+	 */
+	asm volatile ("mrs %0, S3_1_C11_C0_3\n" : "=r" (l2ectlr));
+	pr_err("AXI or CHI asynchronous error has occurred!! "
+	       "irq=%d L2ECTLR_EL1=0x%016llx\n",
+	       irq, (unsigned long long)l2ectlr);
 	/**
 	 *write register L2ECTLR_EL1,clear irq
 	 */
