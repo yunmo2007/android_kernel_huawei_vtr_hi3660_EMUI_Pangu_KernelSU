@@ -19,6 +19,10 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
+#include <linux/stat.h>
 #ifdef CONFIG_HISI_AXI_TEST
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -227,6 +231,84 @@ void hisi_axi_test(void)
 }
 #endif
 
+#ifdef CONFIG_DEBUG_FS
+static struct dentry *hisi_axi_debug_dir;
+
+/*
+ * The 2026-11-09 EL0 SError investigation stalled because the kernel had
+ * no way to tell whether the AXI error IRQs were enabled in hardware. This
+ * board's hisi_axierr node has no need-enable-axi-irq, no reg and no offset
+ * property, so the enable-bit write in hisi_axi_request_irq() is skipped;
+ * /proc/interrupts counters alone cannot distinguish "no error occurred"
+ * from "the SoC error gate is closed".
+ *
+ * Export those facts as a read-only text view, with deliberately NO MMIO
+ * access. An earlier version of this facility also scanned the whole 0x1000
+ * acpu_sctrl block with readl_relaxed(); reading offset 0x800 on this
+ * platform produced an EL1 synchronous external abort (ESR 0x96000210),
+ * a hisi_noc error probe and rdr_hisiap_reset() -> reboot into recovery.
+ * Walking an undocumented register block from a normal code path is unsafe:
+ * some offsets are unpowered or access-protected. The NoC error path
+ * already captures raw registers itself (noc_record_log_pstorememory() ->
+ * pstore "Error logger dump"), which is the only safe source for them.
+ * Nothing here reads or writes a register or changes error handling.
+ */
+static int hisi_axi_status_show(struct seq_file *s, void *unused)
+{
+	bool need_en, has_reg, has_offset;
+	u32 offset;
+
+	need_en = of_property_read_bool(node, "need-enable-axi-irq");
+	has_reg = of_get_property(node, "reg", NULL) != NULL;
+	has_offset = !of_property_read_u32_index(node, "offset", 0, &offset);
+
+	seq_puts(s, "hisi_axierr runtime status (read-only)\n");
+	seq_printf(s, "irq0=%d affinity=cpu%d\n",
+		   axi_cluster0_irq_num, A53_cluster0_cpu0);
+	seq_printf(s, "irq1=%d affinity=cpu%d\n",
+		   axi_cluster1_irq_num, A53_cluster1_cpu4);
+	seq_puts(s, "irq counters: /proc/interrupts axierr_cluster0/1\n");
+	seq_printf(s, "need-enable-axi-irq     : %s\n",
+		   need_en ? "present" : "absent");
+	seq_printf(s, "reg                     : %s\n",
+		   has_reg ? "present" : "absent");
+	seq_printf(s, "offset                  : %s\n",
+		   has_offset ? "present" : "absent");
+	seq_printf(s, "kernel enable-bit write : %s\n",
+		   (need_en && has_reg && has_offset) ?
+		   "attempted in hisi_axi_request_irq()" :
+		   "skipped (preconditions absent)");
+	seq_puts(s, "SoC error gate state is otherwise firmware-owned\n");
+	seq_puts(s, "raw registers: not read here; see pstore Error logger dump\n");
+	return 0;
+}
+
+static int hisi_axi_status_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, hisi_axi_status_show, NULL);
+}
+
+static const struct file_operations hisi_axi_status_fops = {
+	.owner		= THIS_MODULE,
+	.open		= hisi_axi_status_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
+static void hisi_axi_debug_init(void)
+{
+	hisi_axi_debug_dir = debugfs_create_dir("hisi_axi", NULL);
+	if (IS_ERR_OR_NULL(hisi_axi_debug_dir))
+		return;
+
+	debugfs_create_file("status", S_IRUGO, hisi_axi_debug_dir, NULL,
+			    &hisi_axi_status_fops);
+}
+#else
+static inline void hisi_axi_debug_init(void) {}
+#endif
+
 static int hisi_axi_probe(struct platform_device *pdev)
 {
 	int ret = 0;
@@ -250,6 +332,8 @@ static int hisi_axi_probe(struct platform_device *pdev)
 	}
 
 	pr_info("hisi axi init finished.\n");
+
+	hisi_axi_debug_init();
 
 	return ret;
 }
