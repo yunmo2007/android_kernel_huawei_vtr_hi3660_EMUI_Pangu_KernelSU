@@ -2572,10 +2572,6 @@ static int f2fs_ioc_flush_device(struct file *filp, unsigned long arg)
 	end_segno = min(start_segno + range.segments, dev_end_segno);
 
 	while (start_segno < end_segno) {
-		if (!mutex_trylock(&sbi->gc_mutex)) {
-			ret = -EBUSY;
-			goto out;
-		}
 		sm->last_victim[GC_CB] = end_segno + 1;
 		sm->last_victim[GC_GREEDY] = end_segno + 1;
 		sm->last_victim[ALLOC_NEXT] = end_segno + 1;
@@ -2588,7 +2584,6 @@ static int f2fs_ioc_flush_device(struct file *filp, unsigned long arg)
 			break;
 		start_segno++;
 	}
-out:
 	mnt_drop_write_file(filp);
 	return ret;
 }
