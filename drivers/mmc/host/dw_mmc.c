@@ -2151,6 +2151,19 @@ static void send_stop_abort(struct dw_mci *host, struct mmc_data *data)
 {
     struct mmc_command *stop = data->stop ? data->stop : &host->stop_abort;
     dw_mci_start_command(host, stop, host->stop_cmdr);
+    /*
+     * dw_mci_start_command() leaves host->cmd pointing at this abort command
+     * until its response is processed in STATE_SENDING_STOP.  Record that a
+     * stop is outstanding, otherwise the data error path in STATE_DATA_BUSY
+     * sees "no stop pending" (data->stop is NULL for SDIO, stop_snd was
+     * still false) and calls dw_mci_request_end() with host->cmd set, which
+     * trips WARN_ON(host->cmd || host->data) at dw_mci_request_end().  That
+     * happens on the first data error after an SDIO re-init, e.g.
+     *     dwmmc_hs hi_mci.2: Start bit error (status=00002004)
+     * Instead of dropping the pending command, let the state machine walk
+     * through STATE_SENDING_STOP and consume its completion first.
+     */
+    host->stop_snd = true;
 }
 
 static void dw_mci_tasklet_func(unsigned long priv)
