@@ -426,10 +426,10 @@ static void hisi_wdt_mond(struct work_struct *work)
 				   msecs_to_jiffies(wdt->kick_time * 1000));
 	}
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 76))
-	dev_info(wdt->wdd.dev, "watchdog kick now 32K %llu rqclock %llu ret %d\n",
+	dev_dbg(wdt->wdd.dev, "watchdog kick now 32K %llu rqclock %llu ret %d\n",
 		kickslice, (rq ? rq->clock : 0), ret);
 #else
-	dev_info(&wdt->adev->dev, "watchdog kick now 32K %llu rqclock %llu ret %d\n",
+	dev_dbg(&wdt->adev->dev, "watchdog kick now 32K %llu rqclock %llu ret %d\n",
 		kickslice, (rq ? rq->clock : 0), ret);
 #endif
 

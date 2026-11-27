@@ -37,7 +37,7 @@
 #define chgwdt_warn(fmt, args...) do {} while (0)
 #define chgwdt_err(fmt, args...)  do {} while (0)
 #else
-#define chgwdt_debug(fmt, args...)do { printk(KERN_DEBUG   "[hisi_chgwdt]" fmt, ## args); } while (0)
+#define chgwdt_debug(fmt, args...)do { no_printk(KERN_DEBUG   "[hisi_chgwdt]" fmt, ## args); } while (0)
 #define chgwdt_info(fmt, args...) do { printk(KERN_INFO    "[hisi_chgwdt]" fmt, ## args); } while (0)
 #define chgwdt_warn(fmt, args...) do { printk(KERN_WARNING"[hisi_chgwdt]" fmt, ## args); } while (0)
 #define chgwdt_err(fmt, args...)  do { printk(KERN_ERR   "[hisi_chgwdt]" fmt, ## args); } while (0)
@@ -171,7 +171,7 @@ void charge_feed_sys_wdt(unsigned int timeout)
 	watchdog_kick_cpu = get_cpu();
 	put_cpu();
 	watchdog_kick_time = hisi_getcurtime();
-	chgwdt_info("++charge watchdog feed, current cnt:%d, timeout is:%d ++\n",cnt/WATCHDOG_CLOCK_COUNT, timeout);
+	chgwdt_debug("++charge watchdog feed, current cnt:%d, timeout is:%d ++\n",cnt/WATCHDOG_CLOCK_COUNT, timeout);
 }
 EXPORT_SYMBOL(charge_feed_sys_wdt);
 /*******************************************************************************
