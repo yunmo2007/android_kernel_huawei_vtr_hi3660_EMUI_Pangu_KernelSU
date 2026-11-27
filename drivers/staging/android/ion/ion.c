@@ -129,7 +129,7 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 	int i, ret;
 	struct platform_device *hisi_ion_dev = get_hisi_ion_platform_device();
 
-	pr_info("ION_DEBUG: Creating buffer - heap_id: %u, len: %lu, flags: 0x%lx\n", 
+	pr_debug("ION_DEBUG: Creating buffer - heap_id: %u, len: %lu, flags: 0x%lx\n", 
         heap->id, len, flags);
 
 	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
@@ -533,7 +533,7 @@ struct ion_handle *__ion_alloc(struct ion_client *client, size_t len,
 	struct ion_heap *heap;
 	int ret;
 
-	pr_info("ION_DEBUG: Allocating - client: %s, len: %zu, heap_mask: 0x%x\n",
+	pr_debug("ION_DEBUG: Allocating - client: %s, len: %zu, heap_mask: 0x%x\n",
         client->name, len, heap_id_mask);
 
 	pr_debug("%s: len %zu align %zu heap_id_mask %u flags %x\n", __func__,

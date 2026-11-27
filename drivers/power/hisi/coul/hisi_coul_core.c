@@ -22,7 +22,7 @@
 #define coul_core_warn(fmt, args...) do {} while (0)
 #define coul_core_err(fmt, args...)  do {} while (0)
 #else
-#define coul_core_debug(fmt, args...)do { printk(KERN_DEBUG   "[hisi_coul_core]" fmt, ## args); } while (0)
+#define coul_core_debug(fmt, args...)do { no_printk(KERN_DEBUG   "[hisi_coul_core]" fmt, ## args); } while (0)
 #define coul_core_info(fmt, args...) do { printk(KERN_INFO    "[hisi_coul_core]" fmt, ## args); } while (0)
 #define coul_core_warn(fmt, args...) do { printk(KERN_WARNING"[hisi_coul_core]" fmt, ## args); } while (0)
 #define coul_core_err(fmt, args...)  do { printk(KERN_ERR   "[hisi_coul_core]" fmt, ## args); } while (0)
@@ -2138,7 +2138,7 @@ static int get_temperature_stably(struct smartstar_coul_device *di, BATTERY_TEMP
 			|| LOW_BATT_TEMP_CHECK_THRESHOLD >= temperature){
 			continue;
 		}
-		coul_core_info("stably temp!,old_temp =%d,cnt =%d, temp = %d\n",di->batt_temp,cnt,temperature);
+		coul_core_debug("stably temp!,old_temp =%d,cnt =%d, temp = %d\n",di->batt_temp,cnt,temperature);
 		return temperature;
 	}
 	return temperature;
