@@ -1952,7 +1952,12 @@ stop:
 				reserved_segments(sbi),
 				prefree_segments(sbi));
 
-	mutex_unlock(&sbi->gc_mutex);  /* Release lock before exiting (if any) */
+	/*
+	 * No unlock here.  gc_mutex is taken and dropped inside f2fs_gc()
+	 * around the victim selection and the cur_victim_sec update only, and
+	 * every caller reaches this function without holding it, so an unlock
+	 * at this point operates on a mutex nobody owns.
+	 */
 	if (gc_completed) {
 		bd_mutex_lock(&sbi->bd_mutex);
 		if (gc_type == FG_GC && fggc_begin) {
