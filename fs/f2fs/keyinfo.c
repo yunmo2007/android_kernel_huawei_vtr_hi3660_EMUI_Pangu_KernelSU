@@ -877,7 +877,29 @@ int f2fs_change_to_sdp_crypto(struct inode *inode, void *fs_data)
 
 	return 0;
 out:
-	fscrypt_put_encryption_info(inode, ci_info);
+	/*
+	 * Do not put ci_info here.  It is not a private copy: it is
+	 * inode->i_crypt_info, taken at the top of this function and updated in
+	 * place (ci_master_key, ci_flags, ci_sdp_flag) a few lines above.  The
+	 * inode still owns it, and other threads can be inside
+	 * fscrypt_encrypt_block / f2fs_encrypted_fname / fscrypt_derive_gcm_key
+	 * with it right now, because the whole call chain runs from
+	 * f2fs_lookup() -> fscrypt_has_permitted_context() ->
+	 * fscrypt_get_encryption_info() -> s_cop->get_keyinfo.
+	 *
+	 * Freeing it here released ci_gtfm (the GCM aead) and ci_ctfm while
+	 * they were still in use, and left the second releaser of that aead
+	 * with a dangling pointer: the gcm teardown then freed the ghash child
+	 * tfm twice, which put the same kmalloc-192 block on the SLUB freelist
+	 * twice.  The next gcm instance allocated its ghash child and its ctr
+	 * skcipher from that block, so the async-shash ctx pointed at the ctr
+	 * tfm and crypto_shash_setkey() jumped through crypto_ablkcipher_type
+	 * (kmemleak reported the duplicate as "overlapping object ...
+	 * with existing at <same address>" just before the oops).
+	 *
+	 * Failing the transition is enough: the context on disk was not
+	 * updated, so the next lookup redoes it from scratch.
+	 */
 	return res;
 }
 
