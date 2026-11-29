@@ -656,6 +656,37 @@ const char *esr_get_class_string(u32 esr)
 }
 
 /*
+ * HiSilicon platform error state for an SError.
+ *
+ * The AXI/CHI error the interconnect raises is latched in L2ECTLR_EL1 before
+ * it reaches the core, and on this SoC that register is the only place where
+ * the source of an asynchronous abort is recorded: ESR_EL1 with IDS=1 carries
+ * an implementation defined ISS, and FAR_EL1 is not valid for an abort of
+ * this kind.  The vendor IRQ handler reads the same register before clearing
+ * it, so reading it here cannot lose anything.
+ *
+ * Deliberately a system register read and nothing else.  Reaching into the
+ * AXI/NoC register blocks from a normal code path was tried before and is not
+ * safe: some offsets are unpowered or access protected, and reading one
+ * produced a second, synchronous external abort while the first was being
+ * reported.  The NoC driver already copies its raw registers to pstore on the
+ * error interrupt; this line only has to say whether the cluster latched an
+ * error and which bits it set.
+ */
+#ifdef CONFIG_ARCH_HISI
+static void serror_dump_platform(void)
+{
+	u64 l2ectlr;
+
+	asm volatile ("mrs %0, S3_1_C11_C0_3\n" : "=r" (l2ectlr));
+	pr_crit("SError: L2ECTLR_EL1=0x%016llx (HiSilicon: AXI/CHI error latch)\n",
+		(unsigned long long)l2ectlr);
+}
+#else
+static void serror_dump_platform(void) { }
+#endif
+
+/*
  * bad_mode handles the impossible case in the exception vector. This is always
  * fatal.
  */
@@ -666,6 +697,8 @@ asmlinkage void bad_mode(struct pt_regs *regs, int reason, unsigned int esr)
 	pr_crit("Bad mode in %s handler detected on CPU%d, code 0x%08x -- %s\n",
 		handler[reason], smp_processor_id(), esr,
 		esr_get_class_string(esr));
+	if (ESR_ELx_EC(esr) == ESR_ELx_EC_SERROR)
+		serror_dump_platform();
 
 	local_irq_disable();
 	panic("bad mode");
@@ -760,6 +793,7 @@ asmlinkage void do_el0_serror(struct pt_regs *regs, unsigned int esr)
 	far = read_sysreg(far_el1);
 	pr_crit("SError: FAR_EL1=0x%016llx (not valid for an asynchronous abort)\n",
 		(unsigned long long)far);
+	serror_dump_platform();
 	__show_regs(regs);
 	pr_crit("SError: pc is where the abort was reported, not the faulting "
 		"address; platform error registers are needed to find the source\n");
