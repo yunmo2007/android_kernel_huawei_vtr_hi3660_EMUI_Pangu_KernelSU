@@ -3846,6 +3846,7 @@ static int binder_thread_write(struct binder_proc *proc,
 			bool increment = (cmd == BC_INCREFS || cmd == BC_ACQUIRE);
 			struct binder_ref_data rdata;
 			struct binder_ref *ref = NULL;
+			bool delete_ref = false;
 			int ret = 0;
 
 			if (get_user(target, (uint32_t __user *)ptr))
@@ -3920,11 +3921,9 @@ static int binder_thread_write(struct binder_proc *proc,
 						if (!ret)
 							rdata = ref->data; /* update after inc */
 					} else {
-						bool delete_ref = binder_dec_ref_olocked(ref, strong);
+						delete_ref = binder_dec_ref_olocked(ref, strong);
 						if (!delete_ref)
 							rdata = ref->data;
-						else
-							ret = 0; /* ref already freed, no further action */
 					}
 				} else {
 					/* ref is NULL and we are not incrementing (i.e., decrement on non-existent ref) */
@@ -3944,7 +3943,7 @@ static int binder_thread_write(struct binder_proc *proc,
 						if (!ret)
 							rdata = ref->data;
 					} else {
-						bool delete_ref = binder_dec_ref_olocked(ref, strong);
+						delete_ref = binder_dec_ref_olocked(ref, strong);
 						if (!delete_ref)
 							rdata = ref->data;
 					}
@@ -3967,14 +3966,20 @@ static int binder_thread_write(struct binder_proc *proc,
 				     rdata.debug_id, rdata.desc, rdata.strong,
 				     rdata.weak);
 
-			/* If decrement caused ref to be deleted, free it */
-			if (!increment && ref && ref->data.strong == 0 && ref->data.weak == 0) {
-				/*
-				 * binder_dec_ref_olocked already calls binder_cleanup_ref_olocked
-				 * when counts reach zero, but we must free the ref memory.
-				 */
+			/*
+			 * Free the ref only when this call is the one that removed it
+			 * from the tree, and only after the lock has been dropped.
+			 *
+			 * Deciding this by reading ref->data again would be wrong twice
+			 * over: the read happens outside proc->outer_lock, and ref may
+			 * already have been freed by the thread that took the last
+			 * reference.  A second free() of the ref also frees ref->node a
+			 * second time when the node was deleted with it, which leaves
+			 * every other process's handle to that node pointing at freed
+			 * memory.
+			 */
+			if (delete_ref)
 				binder_free_ref(ref);
-			}
 			break;
 		}
 		case BC_INCREFS_DONE:
