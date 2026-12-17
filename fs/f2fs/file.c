@@ -1945,16 +1945,14 @@ static int f2fs_ioc_shutdown(struct file *filp, unsigned long arg)
 
 	switch (in) {
 	case F2FS_GOING_DOWN_FULLSYNC:
-		sb = freeze_bdev(sb->s_bdev);
-		if (IS_ERR(sb)) {
-			ret = PTR_ERR(sb);
-			goto out;
-		}
-		if (sb) {
-			f2fs_stop_checkpoint(sbi, false);
-			thaw_bdev(sb->s_bdev, sb);
-		}
-		break;
+		/*
+		 * Do not freeze on shutdown.  freeze_super() waits for all
+		 * active write references; background discard and flush work
+		 * can keep init blocked until the hung-task watchdog panics
+		 * the device.  Sync and stop the checkpoint directly, as the
+		 * METASYNC path does.
+		 */
+		/* fall through */
 	case F2FS_GOING_DOWN_METASYNC:
 		/* do checkpoint only */
 		ret = f2fs_sync_fs(sb, 1);
