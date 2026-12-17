@@ -539,9 +539,13 @@ config DM_ANDROID_VERITY
 	  target is setup.
 
 config DM_HISI_SHA_USE_SOFT
-	bool "use soft hash"
+	bool "Use the software SHA-256 fallback in dm-verity"
+	depends on DM_VERITY
 	---help---
-	  use soft hash
+	  When dm-verity uses sha256, use the hardware SHA-256 implementation
+	  for the primary verification path and the generic software
+	  implementation on the fallback path.  The hardware driver keeps its
+	  normal sha256 name so other kernel users can continue to use it.
 
 config OEM_DEFINE_VERITY_FEC
 	bool "reread data after verify fail"
