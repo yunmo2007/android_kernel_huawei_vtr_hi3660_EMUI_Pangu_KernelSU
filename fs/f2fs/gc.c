@@ -198,11 +198,10 @@ static int gc_thread_func(void *data)
 		}
 #endif
 
-		if (!sb_start_write_trylock(sbi->sb)) {
-			stat_other_skip_bggc_count(sbi);
-			continue;
-		}
-
+		/*
+		 * Do not hold the filesystem write reference while waiting:
+		 * freeze_super() waits for it at SB_FREEZE_WRITE.
+		 */
 		/*lint -save -e454 -e456 -e666*/
 		ret = __gc_thread_wait_timeout(sbi, gc_th,
 					msecs_to_jiffies(wait_ms));
@@ -212,19 +211,24 @@ static int gc_thread_func(void *data)
 		if (!ret) {
 			if (sbi->sb->s_writers.frozen >= SB_FREEZE_WRITE) {
 				increase_sleep_time(gc_th, &wait_ms);
-				goto next;
+				stat_other_skip_bggc_count(sbi);
+				continue;
 			}
 			/* No longer attempting to get gc_mutex, go straight to GC */
 		} else if (try_to_freeze()) {
-			goto next;
+			continue;
 		} else if (kthread_should_stop()) {
-			sb_end_write(sbi->sb);
 			break;
 		} else if (ret < 0) {
 			pr_err("f2fs-gc: some signals have been received...\n");
-			goto next;
+			continue;
 		} else {
 			int ssr_gc_count;
+
+			if (!sb_start_write_trylock(sbi->sb)) {
+				stat_other_skip_bggc_count(sbi);
+				continue;
+			}
 			ssr_gc_count = atomic_read(&sbi->need_ssr_gc);
 			if (ssr_gc_count) {
 				/* f2fs_gc Internal management lock, no need to lock here */
@@ -260,8 +264,12 @@ static int gc_thread_func(void *data)
 			goto do_gc;
 		}
 
-		/* No longer trylock here, the lock is handled internally by f2fs_gc */
+		/* The GC mutex is handled internally by f2fs_gc(). */
 do_gc:
+		if (!sb_start_write_trylock(sbi->sb)) {
+			stat_other_skip_bggc_count(sbi);
+			continue;
+		}
 		stat_inc_bggc_count(sbi);
 
 #ifdef CONFIG_F2FS_STAT_FS
