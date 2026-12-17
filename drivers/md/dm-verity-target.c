@@ -20,6 +20,7 @@
 #include "verity_handle.h"
 #endif
 
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/reboot.h>
 #include <linux/vmalloc.h>
@@ -37,6 +38,9 @@
 #define DM_VERITY_OPT_RESTART		"restart_on_corruption"
 #define DM_VERITY_OPT_IGN_ZEROES	"ignore_zero_blocks"
 #define DM_VERITY_OPT_AT_MOST_ONCE	"check_at_most_once"
+
+#define DM_VERITY_SHA256_HW_DRIVER	"sha256-ce"
+#define DM_VERITY_SHA256_SW_DRIVER	"sha256-generic"
 
 #define DM_VERITY_OPTS_MAX		(2 + DM_VERITY_OPTS_FEC)
 
@@ -896,6 +900,21 @@ static int verity_parse_opt_args(struct dm_arg_set *as, struct dm_verity *v)
 	return r;
 }
 
+static struct crypto_shash *
+verity_alloc_shash(const char *name, const char *fallback)
+{
+	struct crypto_shash *tfm;
+
+	tfm = crypto_alloc_shash(name, 0, 0);
+	if (IS_ERR(tfm) && fallback) {
+		DMWARN("failed to allocate %s hash, falling back to %s",
+		       name, fallback);
+		tfm = crypto_alloc_shash(fallback, 0, 0);
+	}
+
+	return tfm;
+}
+
 /*
  * Target parameters:
  *	<version>	The current format is version 1.
@@ -1021,13 +1040,26 @@ int verity_ctr(struct dm_target *ti, unsigned argc, char **argv)
 		goto bad;
 	}
 
+	/*
+	 * Keep the normal sha256 name for the rest of the kernel.  Select the
+	 * two verity implementations by driver name instead of renaming the
+	 * hardware algorithm.
+	 */
 #if defined(CONFIG_DM_HISI_SHA_USE_SOFT)
-	if (strncmp(v->alg_name_sha2ce, "sha256", strlen("sha256")+1) == 0) {
-		strncpy(v->alg_name_sha2ce,"sha2ce", strlen("sha2ce")+1);
+	if (strcmp(v->alg_name_sha2ce, "sha256") == 0) {
+		v->tfm_sha2ce = verity_alloc_shash(DM_VERITY_SHA256_HW_DRIVER,
+						   v->alg_name_sha2ce);
+		v->tfm_sha256 = verity_alloc_shash(DM_VERITY_SHA256_SW_DRIVER,
+						   v->alg_name_sha256);
+	} else {
+		v->tfm_sha2ce = verity_alloc_shash(v->alg_name_sha2ce, NULL);
+		v->tfm_sha256 = verity_alloc_shash(v->alg_name_sha256, NULL);
 	}
+#else
+	v->tfm_sha2ce = verity_alloc_shash(v->alg_name_sha2ce, NULL);
+	v->tfm_sha256 = verity_alloc_shash(v->alg_name_sha256, NULL);
 #endif
 
-	v->tfm_sha2ce = crypto_alloc_shash(v->alg_name_sha2ce, 0, 0);
 	if (IS_ERR(v->tfm_sha2ce)) {
 		ti->error = "Cannot initialize hash function";
 		r = PTR_ERR(v->tfm_sha2ce);
@@ -1035,7 +1067,6 @@ int verity_ctr(struct dm_target *ti, unsigned argc, char **argv)
 		goto bad;
 	}
 
-	v->tfm_sha256 = crypto_alloc_shash(v->alg_name_sha256, 0, 0);
 	if (IS_ERR(v->tfm_sha256)) {
 		ti->error = "Cannot initialize hash function";
 		r = (int)PTR_ERR(v->tfm_sha256);
@@ -1044,13 +1075,19 @@ int verity_ctr(struct dm_target *ti, unsigned argc, char **argv)
 	}
 
 	v->digest_size = crypto_shash_digestsize(v->tfm_sha2ce);
+	if (crypto_shash_digestsize(v->tfm_sha256) != v->digest_size) {
+		ti->error = "Hash algorithms have different digest sizes";
+		r = -EINVAL;
+		goto bad;
+	}
 	if ((1 << v->hash_dev_block_bits) < v->digest_size * 2) {
 		ti->error = "Digest size too big";
 		r = -EINVAL;
 		goto bad;
 	}
-	v->shash_descsize =
-		sizeof(struct shash_desc) + crypto_shash_descsize(v->tfm_sha2ce);
+	v->shash_descsize = sizeof(struct shash_desc) +
+		max(crypto_shash_descsize(v->tfm_sha2ce),
+		    crypto_shash_descsize(v->tfm_sha256));
 
 	v->root_digest = kmalloc(v->digest_size, GFP_KERNEL);
 	if (!v->root_digest) {
