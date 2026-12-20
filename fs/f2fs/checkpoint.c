@@ -1256,7 +1256,9 @@ retry_flush_nodes:
 				"%s:%d: too many sync nodes cycles(%lu), maybe an infinite loop!\n",
 					__func__, __LINE__, sync_nodes_cycles);
 		up_write(&sbi->node_write);
+		atomic_inc(&sbi->wb_sync_req[NODE]);
 		err = f2fs_sync_node_pages(sbi, &wbc, false, FS_CP_NODE_IO);
+		atomic_dec(&sbi->wb_sync_req[NODE]);
 		if (err) {
 			up_write(&sbi->node_change);
 			f2fs_unlock_all(sbi);
