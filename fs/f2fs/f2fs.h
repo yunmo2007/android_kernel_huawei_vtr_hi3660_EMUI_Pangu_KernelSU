@@ -343,6 +343,7 @@ enum {
 	APPEND_INO,		/* for append ino list */
 	UPDATE_INO,		/* for update ino list */
 	FLUSH_INO,		/* for multiple device flushing */
+	XATTR_DIR_INO,		/* for xattr updated dir ino list */
 	MAX_INO_ENTRY,		/* max. list */
 };
 
@@ -1220,6 +1221,7 @@ enum cp_reason_type {
 	CP_NODE_NEED_CP,
 	CP_FASTBOOT_MODE,
 	CP_SPEC_LOG_NUM,
+	CP_XATTR_DIR,
 };
 
 enum iostat_type {
