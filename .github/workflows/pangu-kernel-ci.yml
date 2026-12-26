@@ -2,10 +2,12 @@ name: Pangu Kernel CI
 
 # One workflow, two triggers:
 #   workflow_dispatch - manual; only honored on refs/heads/9.0-337-ACK_Patch_Public
-#   schedule          - "00 12 * * 6" (Saturday 12:00 UTC), runs on the repo default
-#                       branch (currently 9.0) per GitHub mechanics. A schedule has
-#                       no inputs: build_mode=全量, all three KSU targets enabled,
-#                       include_resukisu=false, all feature checkboxes off.
+#   schedule          - "00 12 * * 6" (Saturday 12:00 UTC). GitHub schedules run
+#                       from the default branch, so this workflow explicitly
+#                       checks out and builds 9.0-337-ACK_Patch_Public. No other
+#                       branch is built. A schedule has no inputs: build_mode=全量,
+#                       all three KSU targets enabled, include_resukisu=false,
+#                       all feature checkboxes off.
 #
 # build_mode:
 #   全量  stock V9+P10 + every supported variant for bakasu/sukisu/kernelsu-next
@@ -78,8 +80,8 @@ defaults:
 jobs:
   prepare:
     name: Prepare build matrix
-    # Manual runs are restricted to one branch. A schedule can only be created
-    # on the default branch by GitHub, so it is allowed as-is.
+    # Manual runs are restricted to the target branch. Schedule events always run
+    # from the default branch, but the checkout below pins them to the target.
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/9.0-337-ACK_Patch_Public') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -87,9 +89,12 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          # GitHub schedule events enter from the default branch; pin both manual
+          # and scheduled builds to the only branch this workflow builds.
+          ref: 9.0-337-ACK_Patch_Public
           # KSU sources are cloned explicitly by the build script; do not fetch
           # the stale tiann/KernelSU submodule listed in .gitmodules.
           submodules: false
@@ -115,7 +120,7 @@ jobs:
       # clone GCC 5.5 in parallel on a cold cache. Build jobs still have their
       # own restore + clone fallback.
       - name: Restore GCC 5.5 toolchain cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/toolchains/linaro_gcc_5.5
           key: pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-v1
@@ -126,7 +131,7 @@ jobs:
         run: bash .github/scripts/setup_toolchain.sh
 
   build:
-    name: Build ${{ matrix.device }} ${{ matrix.target }} ${{ matrix.variant }}
+    name: ${{ matrix.build_name }}
     needs: prepare
     # Re-assert the manual-branch restriction on the actual build jobs; a
     # skipped prepare also skips this job through `needs`.
@@ -138,9 +143,12 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          # GitHub schedule events enter from the default branch; pin both manual
+          # and scheduled builds to the only branch this workflow builds.
+          ref: 9.0-337-ACK_Patch_Public
           # KSU sources are cloned explicitly by the build script; do not fetch
           # the stale tiann/KernelSU submodule listed in .gitmodules.
           submodules: false
@@ -157,7 +165,7 @@ jobs:
           sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-9 100
 
       - name: Restore GCC 5.5 toolchain cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/toolchains/linaro_gcc_5.5
           key: pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-v1
@@ -171,6 +179,7 @@ jobs:
         env:
           DEVICE: ${{ matrix.device }}
           TARGET: ${{ matrix.target }}
+          BUILD_NAME: ${{ matrix.build_name }}
           VARIANT: ${{ matrix.variant }}
           VARIANT_SLUG: ${{ matrix.variant_slug }}
           DEFCONFIG: ${{ matrix.defconfig }}
@@ -184,9 +193,9 @@ jobs:
         run: bash .github/scripts/build.sh
 
       - name: Upload boot images
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          # run_attempt keeps re-runs distinct; run_number is part of the name.
-          name: Pangu_${{ matrix.device }}_${{ matrix.target }}_${{ matrix.variant_slug }}_run${{ github.run_number }}_attempt${{ github.run_attempt }}
-          path: artifacts/${{ matrix.device }}_${{ matrix.target }}_${{ matrix.variant_slug }}
+          name: ${{ matrix.build_name }}
+          path: artifacts/${{ matrix.build_name }}
+          overwrite: true
           if-no-files-found: error

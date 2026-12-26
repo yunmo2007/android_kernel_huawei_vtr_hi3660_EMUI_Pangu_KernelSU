@@ -2,7 +2,7 @@
 # Build and package ONE matrix entry for the Pangu kernel CI.
 #
 # Environment (supplied from the workflow matrix):
-#   DEVICE, TARGET, VARIANT, VARIANT_SLUG, DEFCONFIG
+#   DEVICE, TARGET, VARIANT, VARIANT_SLUG, BUILD_NAME, DEFCONFIG
 #   SUSFS (true/false)
 #   KSU_REPO, KSU_BRANCH, KSU_CLONE_DIR, SUSFS_VERSION (empty = auto)
 #   RUN_NUMBER, RUN_ATTEMPT
@@ -19,6 +19,7 @@ set -euo pipefail
 : "${TARGET:?TARGET is required}"
 : "${VARIANT:?VARIANT is required}"
 : "${VARIANT_SLUG:?VARIANT_SLUG is required}"
+: "${BUILD_NAME:?BUILD_NAME is required}"
 : "${DEFCONFIG:?DEFCONFIG is required}"
 
 SUSFS="${SUSFS:-false}"
@@ -93,7 +94,7 @@ fi
 export PATH="$SHIM_DIR:$PATH"
 
 echo "== Pangu CI build =="
-echo "device=$DEVICE target=$TARGET variant=$VARIANT defconfig=$DEFCONFIG susfs=$SUSFS"
+echo "device=$DEVICE target=$TARGET variant=$VARIANT build_name=$BUILD_NAME defconfig=$DEFCONFIG susfs=$SUSFS"
 echo "compiler=$GCC_VERSION"
 echo "host=$(uname -a); cpus=$(nproc)"
 
@@ -400,7 +401,7 @@ fi
 # ---------------------------------------------------------------------------
 # Package boot images (historical Pangu cmdline/offsets)
 # ---------------------------------------------------------------------------
-ARTIFACT_DIR="$REPO_ROOT/artifacts/${DEVICE}_${TARGET}_${VARIANT_SLUG}"
+ARTIFACT_DIR="$REPO_ROOT/artifacts/${BUILD_NAME}"
 case "$ARTIFACT_DIR" in
     "$REPO_ROOT"/artifacts/*) ;;
     *) die "Refusing to clean artifact directory outside $REPO_ROOT/artifacts: $ARTIFACT_DIR" ;;
@@ -409,7 +410,7 @@ rm -rf "$ARTIFACT_DIR"
 mkdir -p "$ARTIFACT_DIR"
 
 CMDLINE_BASE="loglevel=4 initcall_debug=n page_tracker=on slub_min_objects=16 unmovable_isolate1=2:192M,3:224M,4:256M printktimer=0xfff0a000,0x534,0x538"
-OUTPUT_PREFIX="Pangu_${DEVICE}_${TARGET}_${VARIANT_SLUG}_run${RUN_NUMBER}_attempt${RUN_ATTEMPT}"
+OUTPUT_PREFIX="${BUILD_NAME}"
 
 for selinux in enforcing permissive; do
     echo "Packing $selinux boot image"
@@ -437,6 +438,7 @@ BUILD_INFO="$ARTIFACT_DIR/${OUTPUT_PREFIX}_build-info.txt"
     echo "target=$TARGET"
     echo "variant=$VARIANT"
     echo "variant_slug=$VARIANT_SLUG"
+    echo "build_name=$BUILD_NAME"
     echo "defconfig=$DEFCONFIG"
     echo "susfs=$SUSFS"
     echo "susfs_version_requested=$SUSFS_VERSION"

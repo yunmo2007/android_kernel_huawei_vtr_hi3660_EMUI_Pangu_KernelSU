@@ -7,7 +7,8 @@ defaults documented in README.md: build_mode=全量, all three KSU targets,
 include_resukisu=false, and all feature checkboxes off.
 
 Matrix layout: one job per (device, target, variant). Variant names are
-`KSU`, `KSU+SUSFS` or `stock`.
+`KSU`, `KSU+SUSFS` or `stock`. Each job also has a `build_name` of the form
+`Pangu_<device>_<target>_<S|N>` for job and artifact naming.
 """
 
 from __future__ import annotations
@@ -58,6 +59,10 @@ def env_bool(name: str, default: bool) -> bool:
 
 def variant_name(susfs: bool) -> str:
     return "KSU+SUSFS" if susfs else "KSU"
+
+
+def build_name(device: str, target: str, susfs: bool) -> str:
+    return f"Pangu_{device}_{target}_{'S' if susfs else 'N'}"
 
 
 def defconfig_for(device: str, target: str, susfs: bool) -> str:
@@ -187,6 +192,7 @@ def add_variant(
                 "target": target,
                 "variant": variant,
                 "variant_slug": slug,
+                "build_name": build_name(device, target, susfs),
                 "defconfig": defconfig,
                 "susfs": susfs,
                 "susfs_version": source["susfs_version"],
@@ -222,8 +228,8 @@ def write_summary(
             "",
             "### Jobs",
             "",
-            "| Device | Target | Variant | Defconfig | KSU source |",
-            "| --- | --- | --- | --- | --- |",
+            "| Device | Target | Variant | Build | Defconfig | KSU source |",
+            "| --- | --- | --- | --- | --- | --- |",
         ]
     )
     for entry in entries:
@@ -234,7 +240,7 @@ def write_summary(
         )
         lines.append(
             f"| {entry['device']} | {entry['target']} | {entry['variant']} | "
-            f"`{entry['defconfig']}` | {source} |"
+            f"`{entry['build_name']}` | `{entry['defconfig']}` | {source} |"
         )
     with open(path, "a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")

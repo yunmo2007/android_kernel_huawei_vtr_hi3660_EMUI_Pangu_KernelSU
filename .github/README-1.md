@@ -55,8 +55,9 @@ entry is one `(device, target, variant)` job. `fail-fast: false`, so one failed
 variant does not cancel the others. Each build job compiles once and packs both
 enforcing and permissive boot images from that compile.
 
-Matrix fields: `device`, `target`, `variant`, `variant_slug`, `defconfig`,
-`susfs`, `susfs_version`, `ksu_repo`, `ksu_branch`, `ksu_clone_dir`.
+Matrix fields: `device`, `target`, `variant`, `variant_slug`, `build_name`,
+`defconfig`, `susfs`, `susfs_version`, `ksu_repo`, `ksu_branch`,
+`ksu_clone_dir`.
 
 ## KSU sources and overlays
 
@@ -181,11 +182,13 @@ The reference replacement options are recorded in
   `--header_version 1`, `--os_version 9`, `--os_patch_level 2020-09-05`.
   Enforcing and permissive differ only in `androidboot.selinux=...` in the
   cmdline (`buildvariant=user` is common).
-- A matrix job uploads its `artifacts/<device>_<target>_<variant_slug>/`
-  directory containing both boot images and a build-info file. The artifact
-  name is
-  `Pangu_<device>_<target>_<variant_slug>_run<run_number>_attempt<run_attempt>`;
-  image file names carry the same prefix.
+- A matrix job uploads its `artifacts/<build_name>/` directory containing both
+  boot images and a build-info file. The job display name and artifact name are
+  `Pangu_<device>_<target>_<S|N>`; `S` means SUSFS is included, `N` means it is
+  not, and stock builds use `stock_N`. Image names are
+  `<build_name>_enforcing.img` and `<build_name>_permissive.img`; the build-info
+  file is `<build_name>_build-info.txt`. Re-runs overwrite an artifact with the
+  same name.
 
 ## Placeholder status
 
@@ -206,10 +209,10 @@ ReKernel and DroidSpace are reserved placeholders and never affect the matrix.
 - KSU source branches are not pinned; every run uses the latest configured
   branch commit (with the documented tag fallback), so builds are not
   bit-for-bit reproducible across upstream moves.
-- Scheduled runs use the default branch. If that branch lacks the KSU
+- Scheduled runs are created from the default branch, but the workflow checks
+  out and builds `9.0-337-ACK_Patch_Public`. If that branch lacks the KSU
   defconfigs/overlays, the `prepare` job fails defconfig validation rather than
-  launching doomed builds; merge this workflow and its inputs to the default
-  branch (or change the default branch) before relying on the schedule.
+  launching doomed builds.
 - Manual branch serialization: the branch gate is job-level `if`; other
   branches are skipped, not failed.
 - The workflow installs python2 and prefers it for 4.9-era scripts; if python2

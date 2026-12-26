@@ -48,6 +48,13 @@ def run(name, env, expect_rc=0):
         print(f"PASS {name}: rc={expect_rc}")
         return None
     entries = json.loads(output.read_text(encoding="utf-8"))["include"]
+    for entry in entries:
+        expected_name = (
+            f"Pangu_{entry['device']}_{entry['target']}_"
+            f"{'S' if entry['susfs'] else 'N'}"
+        )
+        assert entry["build_name"] == expected_name, entry
+    assert len({entry["build_name"] for entry in entries}) == len(entries)
     warnings = [
         line[len("::warning::"):]
         for line in proc.stdout.splitlines()
@@ -78,6 +85,14 @@ assert variants(entries, "stock") == ["stock"]
 assert variants(entries, "bakasu") == ["KSU", "KSU+SUSFS"]
 assert variants(entries, "sukisu") == ["KSU", "KSU+SUSFS"]
 assert variants(entries, "kernelsu-next") == ["KSU", "KSU+SUSFS"]
+assert {
+    e["build_name"]
+    for e in entries
+    if e["device"] == "P10" and e["target"] == "bakasu"
+} == {"Pangu_P10_bakasu_N", "Pangu_P10_bakasu_S"}
+assert {
+    e["build_name"] for e in entries if e["target"] == "stock"
+} == {"Pangu_P10_stock_N", "Pangu_V9_stock_N"}
 assert devices(entries, "bakasu", "KSU+SUSFS") == ["P10", "V9"]
 assert all(
     e["defconfig"].startswith("Pangu_V9_KSU_BAKA_")
