@@ -3,7 +3,7 @@
 #
 # Environment (supplied from the workflow matrix):
 #   DEVICE, TARGET, VARIANT, VARIANT_SLUG, DEFCONFIG
-#   SUSFS (true/false), KPM (true/false)
+#   SUSFS (true/false)
 #   KSU_REPO, KSU_BRANCH, KSU_CLONE_DIR, SUSFS_VERSION (empty = auto)
 #   RUN_NUMBER, RUN_ATTEMPT
 #
@@ -22,7 +22,6 @@ set -euo pipefail
 : "${DEFCONFIG:?DEFCONFIG is required}"
 
 SUSFS="${SUSFS:-false}"
-KPM="${KPM:-false}"
 KSU_REPO="${KSU_REPO:-}"
 KSU_BRANCH="${KSU_BRANCH:-}"
 KSU_CLONE_DIR="${KSU_CLONE_DIR:-}"
@@ -94,12 +93,11 @@ fi
 export PATH="$SHIM_DIR:$PATH"
 
 echo "== Pangu CI build =="
-echo "device=$DEVICE target=$TARGET variant=$VARIANT defconfig=$DEFCONFIG susfs=$SUSFS kpm=$KPM"
+echo "device=$DEVICE target=$TARGET variant=$VARIANT defconfig=$DEFCONFIG susfs=$SUSFS"
 echo "compiler=$GCC_VERSION"
 echo "host=$(uname -a); cpus=$(nproc)"
 
 case "$SUSFS" in true|false) ;; *) die "SUSFS must be true or false, got: $SUSFS" ;; esac
-case "$KPM" in true|false) ;; *) die "KPM must be true or false, got: $KPM" ;; esac
 
 [ -f "arch/arm64/configs/$DEFCONFIG" ] || die "Missing defconfig arch/arm64/configs/$DEFCONFIG"
 
@@ -441,7 +439,6 @@ BUILD_INFO="$ARTIFACT_DIR/${OUTPUT_PREFIX}_build-info.txt"
     echo "variant_slug=$VARIANT_SLUG"
     echo "defconfig=$DEFCONFIG"
     echo "susfs=$SUSFS"
-    echo "kpm=$KPM"
     echo "susfs_version_requested=$SUSFS_VERSION"
     echo "susfs_version_used=$SUSFS_VERSION_USED"
     echo "susfs_overlay=$SUSFS_OVERLAY_USED"

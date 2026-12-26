@@ -24,3 +24,6 @@ Current new patch sets:
 Patches are versioned by target branch and kernel version because the same
 target can select a different upstream source branch (for example the
 KernelSU-Next `legacy` and `legacy-susfs-v2` branches).
+
+Alternative KernelSU-Next + SUSFS source candidates are recorded in
+`kernelsu-next/CANDIDATES.md`; they are not selected by CI yet.

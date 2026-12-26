@@ -11,4 +11,4 @@ EMUI 9 SELinux policydb incompatibilities:
 - use the direct `htable` traversal in `remove_avtab_node()` on Huawei
   kernels instead of treating `htable` as a flex array.
 
-ReSukiSU itself remains KSU-only in the CI (no SUSFS/KPM variant).
+ReSukiSU itself remains KSU-only in the CI (no SUSFS variant).

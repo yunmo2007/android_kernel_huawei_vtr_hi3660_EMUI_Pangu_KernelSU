@@ -9,12 +9,11 @@ name: Pangu Kernel CI
 #
 # build_mode:
 #   全量  stock V9+P10 + every supported variant for bakasu/sukisu/kernelsu-next
-#         (+ ReSukiSU KSU-only when include_resukisu is checked). SUSFS/KPM and
-#         target checkboxes are ignored; all supported feature combinations are built.
+#         (+ ReSukiSU KSU-only when include_resukisu is checked). SUSFS and target
+#         checkboxes are ignored; all supported feature combinations are built.
 #   原始  stock V9+P10 only; every KSU selection is ignored.
 #   KSU   one variant per selected target using all checked applicable features
-#         (KSU-only when none apply). KPM is currently blocked on Linux 4.9 and
-#         skipped with a warning. ReKernel/DroidSpace are reserved placeholders.
+#         (KSU-only when none apply). ReKernel/DroidSpace are reserved placeholders.
 # See .github/README.md for the full semantics and limitations.
 
 on:
@@ -51,11 +50,6 @@ on:
         type: boolean
       susfs:
         description: 'KSU 模式扩展: SUSFS (bakasu/sukisu/kernelsu-next)'
-        required: false
-        default: false
-        type: boolean
-      kpm:
-        description: 'KSU 模式扩展: KPM (仅 sukisu; 4.9 当前阻塞，勾选会跳过并警告)'
         required: false
         default: false
         type: boolean
@@ -110,7 +104,6 @@ jobs:
           KSU_SUKISU: ${{ github.event.inputs.ksu_sukisu }}
           KSU_KSUNEXT: ${{ github.event.inputs.ksu_ksunext }}
           SUSFS: ${{ github.event.inputs.susfs }}
-          KPM: ${{ github.event.inputs.kpm }}
           REKERNEL: ${{ github.event.inputs.rekernel }}
           DROIDSPACE: ${{ github.event.inputs.droidspace }}
         run: |
@@ -182,7 +175,6 @@ jobs:
           VARIANT_SLUG: ${{ matrix.variant_slug }}
           DEFCONFIG: ${{ matrix.defconfig }}
           SUSFS: ${{ matrix.susfs }}
-          KPM: ${{ matrix.kpm }}
           SUSFS_VERSION: ${{ matrix.susfs_version }}
           KSU_REPO: ${{ matrix.ksu_repo }}
           KSU_BRANCH: ${{ matrix.ksu_branch }}
