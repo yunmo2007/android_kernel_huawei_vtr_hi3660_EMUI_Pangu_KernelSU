@@ -1,0 +1,218 @@
+diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
+index fa300eb..461e002 100644
+--- a/kernel/feature/selinux_hide.c
++++ b/kernel/feature/selinux_hide.c
+@@ -13,6 +13,7 @@
+  */
+ #include "linux/cred.h"
+ #include "linux/sched.h"
++#include <linux/kthread.h>
+ #include "selinux/selinux.h"
+ #include "policy/feature.h"
+ #include "linux/version.h"
+diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
+index b31670f..da8afa5 100644
+--- a/kernel/policy/allowlist.c
++++ b/kernel/policy/allowlist.c
+@@ -106,7 +106,7 @@ static void ksu_grant_root_to_shell()
+     struct app_profile profile = {
+         .version = KSU_APP_PROFILE_VER,
+         .allow_su = true,
+-        .current_uid = 2000,
++        .curr_uid = 2000,
+     };
+     strcpy(profile.key, "com.android.shell");
+     strcpy(profile.rp_config.profile.selinux_domain,
+diff --git a/uapi/selinux.h b/uapi/selinux.h
+index a33915e..16044fb 100644
+--- a/uapi/selinux.h
++++ b/uapi/selinux.h
+@@ -3,29 +3,29 @@
+ 
+ #include <linux/types.h>
+ 
+-static const __u32 KSU_SEPOLICY_CMD_NORMAL_PERM = 1;
+-static const __u32 KSU_SEPOLICY_CMD_XPERM = 2;
+-static const __u32 KSU_SEPOLICY_CMD_TYPE_STATE = 3;
+-static const __u32 KSU_SEPOLICY_CMD_TYPE = 4;
+-static const __u32 KSU_SEPOLICY_CMD_TYPE_ATTR = 5;
+-static const __u32 KSU_SEPOLICY_CMD_ATTR = 6;
+-static const __u32 KSU_SEPOLICY_CMD_TYPE_TRANSITION = 7;
+-static const __u32 KSU_SEPOLICY_CMD_TYPE_CHANGE = 8;
+-static const __u32 KSU_SEPOLICY_CMD_GENFSCON = 9;
++#define KSU_SEPOLICY_CMD_NORMAL_PERM 1
++#define KSU_SEPOLICY_CMD_XPERM 2
++#define KSU_SEPOLICY_CMD_TYPE_STATE 3
++#define KSU_SEPOLICY_CMD_TYPE 4
++#define KSU_SEPOLICY_CMD_TYPE_ATTR 5
++#define KSU_SEPOLICY_CMD_ATTR 6
++#define KSU_SEPOLICY_CMD_TYPE_TRANSITION 7
++#define KSU_SEPOLICY_CMD_TYPE_CHANGE 8
++#define KSU_SEPOLICY_CMD_GENFSCON 9
+ 
+-static const __u32 KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW = 1;
+-static const __u32 KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DENY = 2;
+-static const __u32 KSU_SEPOLICY_SUBCMD_NORMAL_PERM_AUDITALLOW = 3;
+-static const __u32 KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DONTAUDIT = 4;
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW 1
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DENY 2
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_AUDITALLOW 3
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DONTAUDIT 4
+ 
+-static const __u32 KSU_SEPOLICY_SUBCMD_XPERM_ALLOW = 1;
+-static const __u32 KSU_SEPOLICY_SUBCMD_XPERM_AUDITALLOW = 2;
+-static const __u32 KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT = 3;
++#define KSU_SEPOLICY_SUBCMD_XPERM_ALLOW 1
++#define KSU_SEPOLICY_SUBCMD_XPERM_AUDITALLOW 2
++#define KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT 3
+ 
+-static const __u32 KSU_SEPOLICY_SUBCMD_TYPE_STATE_PERMISSIVE = 1;
+-static const __u32 KSU_SEPOLICY_SUBCMD_TYPE_STATE_ENFORCE = 2;
++#define KSU_SEPOLICY_SUBCMD_TYPE_STATE_PERMISSIVE 1
++#define KSU_SEPOLICY_SUBCMD_TYPE_STATE_ENFORCE 2
+ 
+-static const __u32 KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_CHANGE = 1;
+-static const __u32 KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_MEMBER = 2;
++#define KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_CHANGE 1
++#define KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_MEMBER 2
+ 
+ #endif
+diff --git a/uapi/supercall.h b/uapi/supercall.h
+index 8402215..5084278 100644
+--- a/uapi/supercall.h
++++ b/uapi/supercall.h
+@@ -9,33 +9,33 @@
+ // 2: allowlist v4 root profile flags
+ // 3: scoped su-session driver fd
+ // 4: add KSU_GET_INFO_FLAG_BUNDLED
+-static const __u32 KERNEL_SU_UAPI_VERSION = 4;
++#define KERNEL_SU_UAPI_VERSION 4
+ 
+ /* Magic numbers for reboot hook to install fd */
+-static const __u32 KSU_INSTALL_MAGIC1 = 0xDEADBEEF;
+-static const __u32 KSU_INSTALL_MAGIC2 = 0xCAFEBABE;
++#define KSU_INSTALL_MAGIC1 0xDEADBEEF
++#define KSU_INSTALL_MAGIC2 0xCAFEBABE
+ 
+ // Toolkit extensions
+-static const __u32 CHANGE_MANAGER_UID = 10006;
+-static const __u8 KSU_UMOUNT_GETSIZE = 107;
+-static const __u8 KSU_UMOUNT_GETLIST = 108;
+-static const __u32 GET_SULOG_DUMP_V2 = 10010;
+-static const __u32 CHANGE_KSUVER = 10011;
+-static const __u32 CHANGE_SPOOF_UNAME = 10012;
++#define CHANGE_MANAGER_UID 10006
++#define KSU_UMOUNT_GETSIZE 107
++#define KSU_UMOUNT_GETLIST 108
++#define GET_SULOG_DUMP_V2 10010
++#define CHANGE_KSUVER 10011
++#define CHANGE_SPOOF_UNAME 10012
+ 
+ struct ksu_become_daemon_cmd {
+     __u8 token[65]; /* Input: daemon token (null-terminated) */
+ };
+ 
+-static const __u32 EVENT_POST_FS_DATA = 1;
+-static const __u32 EVENT_BOOT_COMPLETED = 2;
+-static const __u32 EVENT_MODULE_MOUNTED = 3;
++#define EVENT_POST_FS_DATA 1
++#define EVENT_BOOT_COMPLETED 2
++#define EVENT_MODULE_MOUNTED 3
+ 
+-static const __u32 KSU_GET_INFO_FLAG_LKM = (1U << 0);
+-static const __u32 KSU_GET_INFO_FLAG_MANAGER = (1U << 1);
+-static const __u32 KSU_GET_INFO_FLAG_LATE_LOAD = (1U << 2);
+-static const __u32 KSU_GET_INFO_FLAG_PR_BUILD = (1U << 3);
+-static const __u32 KSU_GET_INFO_FLAG_BUNDLED = (1U << 4);
++#define KSU_GET_INFO_FLAG_LKM (1U << 0)
++#define KSU_GET_INFO_FLAG_MANAGER (1U << 1)
++#define KSU_GET_INFO_FLAG_LATE_LOAD (1U << 2)
++#define KSU_GET_INFO_FLAG_PR_BUILD (1U << 3)
++#define KSU_GET_INFO_FLAG_BUNDLED (1U << 4)
+ 
+ struct ksu_get_info_cmd {
+     __u32 version; /* Output: KERNEL_SU_VERSION */
+@@ -144,10 +144,10 @@ struct ksu_get_version_tag_cmd {
+     char tag[32];
+ };
+ 
+-static const __u32 KSU_MARK_GET = 1;
+-static const __u32 KSU_MARK_MARK = 2;
+-static const __u32 KSU_MARK_UNMARK = 3;
+-static const __u32 KSU_MARK_REFRESH = 4;
++#define KSU_MARK_GET 1
++#define KSU_MARK_MARK 2
++#define KSU_MARK_UNMARK 3
++#define KSU_MARK_REFRESH 4
+ 
+ struct ksu_nuke_ext4_sysfs_cmd {
+     __aligned_u64 arg; /* Input: mnt pointer */
+@@ -163,39 +163,39 @@ struct ksu_get_sulog_fd_cmd {
+     __u32 flags; /* Input: reserved for future use, must be 0 */
+ };
+ 
+-static const __u8 KSU_UMOUNT_WIPE = 0; /* ignore everything and wipe list */
+-static const __u8 KSU_UMOUNT_ADD = 1; /* add entry (path + flags) */
+-static const __u8 KSU_UMOUNT_DEL = 2; /* delete entry, strcmp */
++#define KSU_UMOUNT_WIPE 0 /* ignore everything and wipe list */
++#define KSU_UMOUNT_ADD 1 /* add entry (path + flags) */
++#define KSU_UMOUNT_DEL 2 /* delete entry, strcmp */
+ 
+ /* IOCTL command definitions */
+-static const __u32 KSU_IOCTL_GRANT_ROOT = _IOC(_IOC_NONE, 'K', 1, 0);
+-static const __u32 KSU_IOCTL_GET_INFO = _IOR('K', 2, struct ksu_get_info_cmd);
++#define KSU_IOCTL_GRANT_ROOT _IOC(_IOC_NONE, 'K', 1, 0)
++#define KSU_IOCTL_GET_INFO _IOR('K', 2, struct ksu_get_info_cmd)
+ /* deprecated */
+-static const __u32 KSU_IOCTL_GET_INFO_LEGACY = _IOC(_IOC_READ, 'K', 2, 0);
+-static const __u32 KSU_IOCTL_REPORT_EVENT = _IOC(_IOC_WRITE, 'K', 3, 0);
+-static const __u32 KSU_IOCTL_SET_SEPOLICY = _IOC(_IOC_READ | _IOC_WRITE, 'K', 4, 0);
+-static const __u32 KSU_IOCTL_CHECK_SAFEMODE = _IOC(_IOC_READ, 'K', 5, 0);
++#define KSU_IOCTL_GET_INFO_LEGACY _IOC(_IOC_READ, 'K', 2, 0)
++#define KSU_IOCTL_REPORT_EVENT _IOC(_IOC_WRITE, 'K', 3, 0)
++#define KSU_IOCTL_SET_SEPOLICY _IOC(_IOC_READ | _IOC_WRITE, 'K', 4, 0)
++#define KSU_IOCTL_CHECK_SAFEMODE _IOC(_IOC_READ, 'K', 5, 0)
+ /* deprecated */
+-static const __u32 KSU_IOCTL_GET_ALLOW_LIST = _IOC(_IOC_READ | _IOC_WRITE, 'K', 6, 0);
++#define KSU_IOCTL_GET_ALLOW_LIST _IOC(_IOC_READ | _IOC_WRITE, 'K', 6, 0)
+ /* deprecated */
+-static const __u32 KSU_IOCTL_GET_DENY_LIST = _IOC(_IOC_READ | _IOC_WRITE, 'K', 7, 0);
+-static const __u32 KSU_IOCTL_NEW_GET_ALLOW_LIST = _IOWR('K', 6, struct ksu_new_get_allow_list_cmd);
+-static const __u32 KSU_IOCTL_NEW_GET_DENY_LIST = _IOWR('K', 7, struct ksu_new_get_allow_list_cmd);
+-static const __u32 KSU_IOCTL_UID_GRANTED_ROOT = _IOC(_IOC_READ | _IOC_WRITE, 'K', 8, 0);
+-static const __u32 KSU_IOCTL_UID_SHOULD_UMOUNT = _IOC(_IOC_READ | _IOC_WRITE, 'K', 9, 0);
+-static const __u32 KSU_IOCTL_GET_MANAGER_APPID = _IOC(_IOC_READ, 'K', 10, 0);
+-static const __u32 KSU_IOCTL_GET_APP_PROFILE = _IOC(_IOC_READ | _IOC_WRITE, 'K', 11, 0);
+-static const __u32 KSU_IOCTL_SET_APP_PROFILE = _IOC(_IOC_WRITE, 'K', 12, 0);
+-static const __u32 KSU_IOCTL_GET_FEATURE = _IOC(_IOC_READ | _IOC_WRITE, 'K', 13, 0);
+-static const __u32 KSU_IOCTL_SET_FEATURE = _IOC(_IOC_WRITE, 'K', 14, 0);
+-static const __u32 KSU_IOCTL_GET_WRAPPER_FD = _IOC(_IOC_WRITE, 'K', 15, 0);
+-static const __u32 KSU_IOCTL_MANAGE_MARK = _IOC(_IOC_READ | _IOC_WRITE, 'K', 16, 0);
+-static const __u32 KSU_IOCTL_NUKE_EXT4_SYSFS = _IOC(_IOC_WRITE, 'K', 17, 0);
+-static const __u32 KSU_IOCTL_ADD_TRY_UMOUNT = _IOC(_IOC_WRITE, 'K', 18, 0);
+-static const __u32 KSU_IOCTL_SET_INIT_PGRP = _IO('K', 19);
+-static const __u32 KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT = _IO('K', 21);
+-static const __u32 KSU_IOCTL_GET_SULOG_FD = _IOW('K', 20, struct ksu_get_sulog_fd_cmd);
+-static const __u32 KSU_IOCTL_GET_HOOK_MODE = _IOC(_IOC_READ, 'K', 98, 0);
+-static const __u32 KSU_IOCTL_GET_VERSION_TAG = _IOC(_IOC_READ, 'K', 99, 0);
++#define KSU_IOCTL_GET_DENY_LIST _IOC(_IOC_READ | _IOC_WRITE, 'K', 7, 0)
++#define KSU_IOCTL_NEW_GET_ALLOW_LIST _IOWR('K', 6, struct ksu_new_get_allow_list_cmd)
++#define KSU_IOCTL_NEW_GET_DENY_LIST _IOWR('K', 7, struct ksu_new_get_allow_list_cmd)
++#define KSU_IOCTL_UID_GRANTED_ROOT _IOC(_IOC_READ | _IOC_WRITE, 'K', 8, 0)
++#define KSU_IOCTL_UID_SHOULD_UMOUNT _IOC(_IOC_READ | _IOC_WRITE, 'K', 9, 0)
++#define KSU_IOCTL_GET_MANAGER_APPID _IOC(_IOC_READ, 'K', 10, 0)
++#define KSU_IOCTL_GET_APP_PROFILE _IOC(_IOC_READ | _IOC_WRITE, 'K', 11, 0)
++#define KSU_IOCTL_SET_APP_PROFILE _IOC(_IOC_WRITE, 'K', 12, 0)
++#define KSU_IOCTL_GET_FEATURE _IOC(_IOC_READ | _IOC_WRITE, 'K', 13, 0)
++#define KSU_IOCTL_SET_FEATURE _IOC(_IOC_WRITE, 'K', 14, 0)
++#define KSU_IOCTL_GET_WRAPPER_FD _IOC(_IOC_WRITE, 'K', 15, 0)
++#define KSU_IOCTL_MANAGE_MARK _IOC(_IOC_READ | _IOC_WRITE, 'K', 16, 0)
++#define KSU_IOCTL_NUKE_EXT4_SYSFS _IOC(_IOC_WRITE, 'K', 17, 0)
++#define KSU_IOCTL_ADD_TRY_UMOUNT _IOC(_IOC_WRITE, 'K', 18, 0)
++#define KSU_IOCTL_SET_INIT_PGRP _IO('K', 19)
++#define KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT _IO('K', 21)
++#define KSU_IOCTL_GET_SULOG_FD _IOW('K', 20, struct ksu_get_sulog_fd_cmd)
++#define KSU_IOCTL_GET_HOOK_MODE _IOC(_IOC_READ, 'K', 98, 0)
++#define KSU_IOCTL_GET_VERSION_TAG _IOC(_IOC_READ, 'K', 99, 0)
+ 
+ #endif

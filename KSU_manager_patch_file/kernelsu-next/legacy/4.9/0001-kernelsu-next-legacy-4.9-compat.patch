@@ -1,0 +1,99 @@
+diff --git a/kernel/Kbuild b/kernel/Kbuild
+index 6c8c430..7dc67e9 100644
+--- a/kernel/Kbuild
++++ b/kernel/Kbuild
+@@ -325,6 +325,11 @@ $(info -- KSU_NEXT: patching selinux/include/objsec.h for selinux_cred)
+ $(shell sed -i '/#endif \/\* _SELINUX_OBJSEC_H_ \*\//i\static inline struct task_security_struct *selinux_cred(const struct cred *cred)\n{\n\treturn cred->security;\n}\n' $(srctree)/security/selinux/include/objsec.h)
+ endif
+ 
++# Huawei EMUI 9-style policydb keeps type_attr_map instead of type_attr_map_array
++ifneq ($(shell grep -q "type_attr_map_array" $(srctree)/security/selinux/ss/policydb.h; echo $$?),0)
++ccflags-y += -DCONFIG_IS_HW_HISI
++endif
++
+ # SELinux drivers check
+ ifeq ($(shell grep -q "current_sid(void)" $(srctree)/security/selinux/include/objsec.h; echo $$?),0)
+ ccflags-y += -DKSU_COMPAT_HAS_CURRENT_SID
+diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
+index f3506c2..9312087 100644
+--- a/kernel/compat/kernel_compat.h
++++ b/kernel/compat/kernel_compat.h
+@@ -83,6 +83,14 @@ static inline void ksu_kvfree(const void *buf)
+ }
+ #define kvmalloc ksu_kvmalloc
+ #define kvfree ksu_kvfree
++
++static inline void *ksu_kvmalloc_array(size_t n, size_t size, gfp_t flags)
++{
++	if (size != 0 && n > SIZE_MAX / size)
++		return NULL;
++	return ksu_kvmalloc(n * size, flags);
++}
++#define kvmalloc_array ksu_kvmalloc_array
+ #endif
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
+diff --git a/kernel/infra/event_queue.h b/kernel/infra/event_queue.h
+index 3e8a2b8..f8a9e7a 100644
+--- a/kernel/infra/event_queue.h
++++ b/kernel/infra/event_queue.h
+@@ -13,6 +13,15 @@
+ #include <linux/version.h>
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+ typedef unsigned int __poll_t;
++#ifndef EPOLLIN
++#define EPOLLIN POLLIN
++#endif
++#ifndef EPOLLRDNORM
++#define EPOLLRDNORM POLLRDNORM
++#endif
++#ifndef EPOLLHUP
++#define EPOLLHUP POLLHUP
++#endif
+ #endif
+ 
+ #define KSU_EVENT_RECORD_FLAG_INTERNAL (1U << 0)
+diff --git a/kernel/policy/uid_policy.c b/kernel/policy/uid_policy.c
+index bbbc960..0315253 100644
+--- a/kernel/policy/uid_policy.c
++++ b/kernel/policy/uid_policy.c
+@@ -11,6 +11,8 @@
+ 
+ #include "policy/allowlist.h"
+ #include "policy/uid_policy.h"
++#include "compat/kernel_compat.h"
++#include "infra/event_queue.h"
+ #include "uapi/supercall.h"
+ 
+ DEFINE_MUTEX(ksu_uid_policy_mutex);
+diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
+index d29a989..a8399f8 100644
+--- a/kernel/selinux/sepolicy.c
++++ b/kernel/selinux/sepolicy.c
+@@ -194,7 +194,7 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
+ 
+     for (i = 0; i < db->te_avtab.nslot; i++) {
+         prev = NULL;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(CONFIG_IS_HW_HISI)
+         for (n = db->te_avtab.htable[i]; n; prev = n, n = n->next) {
+ #else
+         for (n = flex_array_get_ptr(db->te_avtab.htable, i); n;
+@@ -206,7 +206,7 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
+             if (prev)
+                 prev->next = n->next;
+             else {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(CONFIG_IS_HW_HISI)
+                 db->te_avtab.htable[i] = n->next;
+ #else
+                 flex_array_put_ptr(db->te_avtab.htable, i, n->next,
+@@ -226,7 +226,7 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
+                 // data is u32
+                 shrink_size += sizeof(n->datum.u.data);
+             n->next = NULL;
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(CONFIG_IS_HW_HISI)
+             removed.htable[0] = n;
+ #else
+             flex_array_put_ptr(removed.htable, 0, n, GFP_ATOMIC | __GFP_ZERO);

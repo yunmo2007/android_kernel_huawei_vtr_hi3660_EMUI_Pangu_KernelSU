@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Keep KSU manager/source patches byte-exact (sidex15 source uses CRLF).
+KSU_manager_patch_file/**/*.patch -text
