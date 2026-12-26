@@ -31,7 +31,17 @@ CPPFLAGS_vdso.lds += -P -C -U$(ARCH)
 $(obj)/vdso.o : $(obj)/vdso.so
 
 # Link rule for the .so file, .lds has to be first
-$(obj)/vdso.so.dbg: $(src)/vdso.lds $(obj-vdso)
+#
+# vdso.lds is a generated file (see extra-y above), so kbuild only ever
+# produces it in the object tree. Depending on $(src)/vdso.lds breaks
+# out-of-tree builds (O=): the linker cannot open the script, vdso.so.dbg
+# is never produced and include/generated/vdso-offsets.h ends up empty.
+# Use the object-tree copy; for in-tree builds obj == src so nothing
+# changes there.
+# No FORCE here: the .lds rule and the .S rules already carry their own,
+# and adding one would leak the literal word FORCE into $^, which
+# cmd_vdsold passes straight to the linker.
+$(obj)/vdso.so.dbg: $(obj)/vdso.lds $(obj-vdso)
 	$(call if_changed,vdsold)
 
 # Strip rule for the .so file
@@ -55,7 +65,16 @@ $(obj-vdso): %.o: %.S FORCE
 
 # Actual build commands
 quiet_cmd_vdsold = VDSOL   $@
-      cmd_vdsold = $(CC) $(c_flags) -Wl,-n -Wl,-T $^ -o $@
+# Link with $(LD) directly instead of going through the gcc driver.
+# With this toolchain the driver's link step (collect2) exits 0 but never
+# produces the output file - not only for the vDSO: even a trivial
+# "aarch64-linux-gnu-gcc t.c -o out" creates nothing, on both the drvfs
+# mount and native ext4. $(LD) itself is fine (it links every built-in.o).
+# Linking directly keeps the build working and makes any real linker error
+# visible instead of silent. Flags below are the linker-level equivalent of
+# ccflags-y plus -Wl,-n -Wl,-Bsymbolic.
+      cmd_vdsold = $(LD) -shared -soname=linux-vdso.so.1 --hash-style=sysv \
+		   -n -Bsymbolic -T $^ -o $@
 quiet_cmd_vdsoas = VDSOA   $@
       cmd_vdsoas = $(CC) $(a_flags) -c -o $@ $<
 

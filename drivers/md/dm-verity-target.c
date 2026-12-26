@@ -241,16 +241,13 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
 		return 0;
 
 	if (v->mode == DM_VERITY_MODE_RESTART) {
-#if defined (CONFIG_HUAWEI_DSM)
-#if defined (CONFIG_DM_VERITY_HW_RETRY)
+#if defined(CONFIG_HUAWEI_DSM) && defined(CONFIG_DM_VERITY_HW_RETRY)
 		ret = oem_verity_handle_err(v);
 #endif
-#endif
-
 #ifdef CONFIG_DM_VERITY_AVB
 		dm_verity_avb_error_handler();
 #endif
-		/*kernel_restart("dm-verity device corrupted");*/
+		kernel_restart("dm-verity device corrupted");
 	}
 
 	return ret;

@@ -44,3 +44,5 @@ userland-swsusp.txt
 	- Experimental implementation of software suspend in userspace
 video.txt
 	- Video issues during resume from suspend
+idle_inject.txt
+	- The idle injection feature allows the CPU to enter idle mode for a certain proportion of time, thereby reducing heat generation and power consumption

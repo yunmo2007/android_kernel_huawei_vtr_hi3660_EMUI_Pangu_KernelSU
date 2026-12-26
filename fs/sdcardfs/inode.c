@@ -300,27 +300,27 @@ static int sdcardfs_mkdir(struct inode *dir, struct dentry *dentry, umode_t mode
 		&& (pd->perm == PERM_ANDROID) && (pd->userid == 0))
 		make_nomedia_in_obb = 1;
 
-	/* When creating /Android/data and /Android/obb, mark them as .nomedia */
-	if (make_nomedia_in_obb ||
-		((pd->perm == PERM_ANDROID)
-				&& (qstr_case_eq(&dentry->d_name, &q_data)))) {
-	        revert_fsids(saved_cred);
-	        saved_cred = override_fsids(sbi,
-			    SDCARDFS_I(dentry->d_inode)->data);
-	        if (!saved_cred) {
-	            pr_err("sdcardfs: failed to set up .nomedia in %s: %d\n",
-			        lower_path.dentry->d_name.name,
-			        -ENOMEM);
-	            goto out;
-	        }
-		set_fs_pwd(current->fs, &lower_path);
-		touch_err = touch(".nomedia", 0664);
-		if (touch_err) {
-			pr_err("sdcardfs: failed to create .nomedia in %s: %d\n",
-			       lower_path.dentry->d_name.name,
-			       touch_err);
-			goto out;
-		}
+    /* When creating /Android/data and /Android/obb, mark them as .nomedia */
+    if (make_nomedia_in_obb ||
+        ((pd->perm == PERM_ANDROID)
+                 && (qstr_case_eq(&dentry->d_name, &q_data)))) {
+            revert_fsids(saved_cred);
+            saved_cred = override_fsids(sbi,
+                                SDCARDFS_I(d_inode(dentry))->data);
+            if (!saved_cred) {
+                    pr_err("sdcardfs: failed to set up .nomedia in %s: %d\n",
+                                    lower_path.dentry->d_name.name,
+                                    -ENOMEM);
+                    goto out;
+            }
+            set_fs_pwd(current->fs, &lower_path);
+            touch_err = touch(".nomedia", 0664);
+            if (touch_err) {
+                    pr_err("sdcardfs: failed to create .nomedia in %s: %d\n",
+                                    lower_path.dentry->d_name.name,
+                                    touch_err);
+                    goto out;
+			}
 	}
 out:
 	task_lock(current);
@@ -596,7 +596,6 @@ static int sdcardfs_permission(struct vfsmount *mnt, struct inode *inode, int ma
 	}
 #endif
 	return err;
-
 }
 
 static int sdcardfs_setattr_wrn(struct dentry *dentry, struct iattr *ia)
@@ -819,8 +818,6 @@ const struct inode_operations sdcardfs_dir_iops = {
 	.setattr	= sdcardfs_setattr_wrn,
 	.setattr2	= sdcardfs_setattr,
 	.getattr	= sdcardfs_getattr,
-
-	.listxattr = sdcardfs_listxattr,
 };
 
 const struct inode_operations sdcardfs_main_iops = {
@@ -829,6 +826,4 @@ const struct inode_operations sdcardfs_main_iops = {
 	.setattr	= sdcardfs_setattr_wrn,
 	.setattr2	= sdcardfs_setattr,
 	.getattr	= sdcardfs_getattr,
-
-	.listxattr = sdcardfs_listxattr,
 };

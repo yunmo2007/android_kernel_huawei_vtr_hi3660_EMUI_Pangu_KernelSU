@@ -123,7 +123,7 @@ static int hisi_enter_idle_state(struct cpuidle_device *dev,
 				  struct cpuidle_driver *drv, int idx)
 {
 	int ret;
-	int cpu;
+	int cpu, orig_idx = idx;
 
 	if ((dev == NULL) || (drv == NULL)) {
 		idx = -1;
@@ -142,14 +142,30 @@ static int hisi_enter_idle_state(struct cpuidle_device *dev,
 	}
 
 	cpu = dev->cpu;
-	/* we assume the deepest state is cluster_idle */
+
+	/*
+	 * If the requested state is a cluster (deepest level) but not all CPUs have entered idle,
+	 * automatically downgrades to the per-CPU depth state (state1, i.e., cpu-sleep-0),
+	 * Avoid returning -1 due to synchronization failure, which causes upper-level rollback to WFI polling.
+	 */
 	if (idx == (drv->state_count - 1)) {
+		if (!cpumask_subset(drv->cpumask, &idle_cpus_mask)) {
+			/* Downgrade to state1 (assuming it is CPU-sleep-0) */
+			idx = 1;
+			/* If state1 is unavailable, downgrade to WFI */
+			if (idx >= drv->state_count || drv->states[idx].disabled) {
+				idx = 0;
+			}
+			/* Directly enters the downgraded state, no cluster mask set */
+			goto enter_state;
+		}
+		/* Otherwise, enter cluster state according to the original logic */
 		spin_lock(&idle_spin_lock);
 		cpumask_set_cpu(cpu, &idle_cpus_mask);
 		smp_wmb();
 		spin_unlock(&idle_spin_lock);
 	}
-
+enter_state:
 	ret = cpu_pm_enter();
 	if (!ret) {
 #ifdef CONFIG_ARCH_HISI
@@ -171,7 +187,8 @@ static int hisi_enter_idle_state(struct cpuidle_device *dev,
 		cpu_pm_exit();
 	}
 
-	if (idx == (drv->state_count - 1)) {
+	/* Only when the cluster is truly entered will the mask be cleared */
+	if (orig_idx == (drv->state_count - 1) && idx == orig_idx) {
 		spin_lock(&idle_spin_lock);
 		cpumask_clear_cpu(cpu, &idle_cpus_mask);
 		smp_wmb();

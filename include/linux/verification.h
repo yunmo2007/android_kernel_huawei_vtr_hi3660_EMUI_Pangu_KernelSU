@@ -32,6 +32,11 @@ enum key_being_used_for {
 };
 extern const char *const key_being_used_for[NR__KEY_BEING_USED_FOR];
 
+struct public_key_signature;
+
+extern int verify_signature_one(const struct public_key_signature *sig,
+			   struct key *trusted_keys, const char *keyid);
+			   
 #ifdef CONFIG_SYSTEM_DATA_VERIFICATION
 
 struct key;

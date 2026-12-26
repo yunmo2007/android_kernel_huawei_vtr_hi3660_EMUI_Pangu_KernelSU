@@ -1,0 +1,73 @@
+================================================================================
+                    CPU IDLE INJECTION - 用户引导
+================================================================================
+
+中文版
+------
+
+概述：
+  空闲注入功能强制 CPU 在指定时间比例内进入空闲状态，降低发热和功耗。
+  通过 sysfs 和温度触发控制。
+
+前提条件：
+  - 内核编译时启用 CONFIG_IDLE_INJECT 和 CONFIG_CPU_IDLE_THERMAL。
+  - root 权限。
+
+Sysfs 接口（位于 /sys/kernel/idle_cooling/ 下）：
+  temp_high              : 开始注入的温度（毫摄氏度）
+  temp_low               : 停止注入的温度（毫摄氏度）
+  check_ms               : 轮询间隔（毫秒），最小 100
+  inject_little          : 小核最大注入百分比（0-100）
+  inject_big             : 大核最大注入百分比（0-100）
+  auto_control           : 1=自动，0=手动
+  reset_defaults         : 写 1 重置所有为默认值
+  progressive_control    : 1=线性渐变，0=二值开关
+  screen_aware           : 1=亮屏暂停注入，0=忽略屏幕
+  load_threshold         : 负载阈值（超过则降低注入），0-100
+  little/idle_duration_us: 小核空闲时长（微秒），0=动态
+  big/idle_duration_us   : 大核空闲时长（微秒），0=动态
+
+快速开始：
+  1. 查看当前：
+     cat /sys/kernel/idle_cooling/little/idle_duration_us
+     cat /sys/kernel/idle_cooling/temp_high
+
+  2. 手动注入（auto_control=0）：
+     echo 0 > /sys/kernel/idle_cooling/auto_control
+     echo 30 > /sys/kernel/idle_cooling/inject_little
+     echo 20 > /sys/kernel/idle_cooling/inject_big
+
+  3. 自动控制并设置阈值：
+     echo 55000 > /sys/kernel/idle_cooling/temp_high
+     echo 45000 > /sys/kernel/idle_cooling/temp_low
+     echo 1 > /sys/kernel/idle_cooling/auto_control
+
+  4. 启用渐进式控制和屏幕感知（默认）：
+     echo 1 > /sys/kernel/idle_cooling/progressive_control
+     echo 1 > /sys/kernel/idle_cooling/screen_aware
+
+  5. 调整负载阈值（例如负载>60%时减少注入）：
+     echo 60 > /sys/kernel/idle_cooling/load_threshold
+
+  6. 手动调节空闲时长：
+     echo 100000 > /sys/kernel/idle_cooling/little/idle_duration_us
+
+  7. 重置所有：
+     echo 1 > /sys/kernel/idle_cooling/reset_defaults
+
+监控：
+  - top | grep idle_inject
+  - cat /sys/devices/system/cpu/cpu*/cpuidle/state*/usage
+  - cat /sys/class/thermal/cooling_device*/cur_state
+
+性能模式：
+  当系统负载超过 load_threshold 时，驱动自动进入“性能模式”，逐步降低
+  注入百分比，减少对交互任务的影响。配合 screen_aware，在亮屏时完全
+  暂停注入，确保用户体验流畅。
+
+内核 API（开发者）：
+  - play_idle_precise(duration_ns, latency_ns)
+  - idle_inject_register(cpumask)
+  - idle_inject_start/stop
+
+================================================================================

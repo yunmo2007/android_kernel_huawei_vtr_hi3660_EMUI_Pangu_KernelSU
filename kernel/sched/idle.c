@@ -4,11 +4,15 @@
 #include <linux/sched.h>
 #include <linux/cpu.h>
 #include <linux/cpuidle.h>
+#include <linux/hrtimer.h>
+#include <linux/ktime.h>
+#include <linux/sched/rt.h>
 #include <linux/cpuhotplug.h>
 #include <linux/tick.h>
 #include <linux/mm.h>
 #include <linux/stackprotector.h>
 #include <linux/suspend.h>
+#include <linux/limits.h>
 
 #include <asm/tlb.h>
 
@@ -172,18 +176,20 @@ static void cpuidle_idle_call(void)
 			goto exit_idle;
 		}
 
-		next_state = cpuidle_find_deepest_state(drv, dev);
+		next_state = cpuidle_find_deepest_state(drv, dev, U64_MAX);
 		call_cpuidle(drv, dev, next_state);
 	} else {
-		/*
-		 * Ask the cpuidle framework to choose a convenient idle state.
-		 */
-		next_state = cpuidle_select(drv, dev);
-		entered_state = call_cpuidle(drv, dev, next_state);
-		/*
-		 * Give the governor an opportunity to reflect on the outcome
-		 */
-		cpuidle_reflect(dev, entered_state);
+		if (dev->forced_idle_latency_limit_ns) {
+			/* Bypass the governor and directly select the deepest state that meets the latency limit */
+			next_state = cpuidle_find_deepest_state(drv, dev,
+								dev->forced_idle_latency_limit_ns);
+			call_cpuidle(drv, dev, next_state);
+		} else {
+			/* Normal path: Using the governor to select the state */
+			next_state = cpuidle_select(drv, dev);
+			entered_state = call_cpuidle(drv, dev, next_state);
+			cpuidle_reflect(dev, entered_state);
+		}
 	}
 
 exit_idle:
@@ -302,3 +308,120 @@ void cpu_startup_entry(enum cpuhp_state state)
 	cpuhp_online_idle(state);
 	cpu_idle_loop();
 }
+
+#ifdef CONFIG_IDLE_INJECT
+/*
+ * Provides the play_idle function for the idle_inject framework
+ */
+struct idle_timer {
+    struct hrtimer timer;
+    int done;
+};
+
+static enum hrtimer_restart idle_inject_timer_fn(struct hrtimer *timer)
+{
+    struct idle_timer *it = container_of(timer, struct idle_timer, timer);
+    WRITE_ONCE(it->done, 1);
+    set_tsk_need_resched(current);
+    return HRTIMER_NORESTART;
+}
+
+/**
+ * play_idle_precise – Causes the current CPU to enter an idle state for a specified number of nanoseconds, with latency constraints applied.
+ * @duration_ns: Idle duration (nanoseconds)
+ * @latency_ns: Maximum allowable exit delay in nanoseconds. 0 indicates using the default policy.
+ */
+void play_idle_precise(u64 duration_ns, u64 latency_ns)
+{
+    struct idle_timer it;
+    struct cpuidle_device *dev;
+    struct cpuidle_driver *drv;
+    int index, ret;
+    unsigned int loop_count = 0;
+    ktime_t start_time, elapsed;
+
+    /*
+     * Only FIFO tasks are allowed, as they can disable the scheduler tick
+     */
+    WARN_ON_ONCE(current->policy != SCHED_FIFO);
+    WARN_ON_ONCE(current->nr_cpus_allowed != 1);
+    WARN_ON_ONCE(!(current->flags & PF_KTHREAD));
+    WARN_ON_ONCE(!(current->flags & PF_NO_SETAFFINITY));
+    WARN_ON_ONCE(!duration_ns);
+    WARN_ON_ONCE(current->mm);
+
+    rcu_sleep_check();
+    preempt_disable();
+
+    dev = cpuidle_get_device();
+    if (!dev) {
+        preempt_enable();
+        return;
+    }
+    drv = cpuidle_get_cpu_driver(dev);
+    if (!drv) {
+        preempt_enable();
+        return;
+    }
+
+    cpuidle_use_deepest_state(latency_ns);
+    index = cpuidle_find_deepest_state(drv, dev, latency_ns);
+    if (index < 0 || dev->states_usage[index].disable)
+        index = 0;
+
+    it.done = 0;
+    hrtimer_init_on_stack(&it.timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+    it.timer.function = idle_inject_timer_fn;
+    hrtimer_start(&it.timer, ns_to_ktime(duration_ns),
+                  HRTIMER_MODE_REL_PINNED);
+
+	start_time = ktime_get();
+
+    while (!READ_ONCE(it.done)) {
+        local_irq_disable();
+        if (need_resched()) {
+            local_irq_enable();
+            break;
+        }
+        ret = cpuidle_enter(drv, dev, index);
+        /* cpuidle_enter has had interrupts re-enabled, but they will be disabled again in the next cycle */
+        if (ret < 0) {
+            /* If the current state fails, try state 0 instead. */
+            if (index != 0) {
+                pr_warn_once("cpuidle_enter state %d failed (%d), falling back to state 0\n",
+                             index, ret);
+                index = 0;
+                continue;
+            } else {
+                pr_warn_once("cpuidle_enter state 0 failed (%d), aborting\n", ret);
+                local_irq_enable();
+                break;
+            }
+        }
+
+        /* To prevent unexpected infinite loops: Try up to 10000 times, or for as long as the expected time limit is exceeded. */
+        loop_count++;
+        elapsed = ktime_sub(ktime_get(), start_time);
+        if (loop_count > 10000 || ktime_to_ns(elapsed) > duration_ns * 2) {
+            pr_warn_once("idle injection loop exceeded limits, aborting\n");
+            break;
+        }
+    }
+
+	/* It is necessary to cancel the timer to prevent potential use-after-free issues */
+	hrtimer_cancel(&it.timer);
+	destroy_hrtimer_on_stack(&it.timer);
+
+    cpuidle_use_deepest_state(0);
+
+    preempt_enable();
+}
+EXPORT_SYMBOL_GPL(play_idle_precise);
+
+/* For compatibility, retain the existing play_idle function */
+void play_idle(unsigned long duration_us)
+{
+    play_idle_precise(duration_us * NSEC_PER_USEC, U64_MAX);
+}
+EXPORT_SYMBOL_GPL(play_idle);
+#endif
