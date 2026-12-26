@@ -12,6 +12,8 @@ build_KSU_*.sh
 *.lz4
 *.lzo
 *.patch
+# KernelSU manager compatibility patches are source-controlled.
+!KSU_manager_patch_file/**/*.patch
 *.gcno
 *.ll
 modules.builtin
