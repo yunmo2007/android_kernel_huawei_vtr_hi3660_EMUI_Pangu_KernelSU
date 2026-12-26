@@ -1,0 +1,33 @@
+{
+  "targets": {
+    "bakasu": {
+      "repo": "Baka-SU/BakaSU",
+      "branch": "main",
+      "clone_dir": "KernelSU",
+      "susfs_version": "2.4.0"
+    },
+    "sukisu": {
+      "repo": "SukiSU-Nova/SukiSU-Nova",
+      "branch": "builtin-new",
+      "clone_dir": "SukiSU-Nova",
+      "susfs_version": "2.4.0"
+    },
+    "kernelsu-next": {
+      "repo": "KernelSU-Next/KernelSU-Next",
+      "branch": "legacy",
+      "clone_dir": "KernelSU-Next",
+      "susfs_version": "2.1.0",
+      "susfs_source": {
+        "repo": "sidex15/KernelSU-Next",
+        "branch": "legacy-susfs-v2",
+        "clone_dir": "KernelSU-Next",
+        "susfs_version": "2.1.0"
+      }
+    },
+    "resukisu": {
+      "repo": "rksuorg/KernelSU",
+      "branch": "main",
+      "clone_dir": "KernelSU-RKSU"
+    }
+  }
+}

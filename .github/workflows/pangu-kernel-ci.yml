@@ -1,0 +1,200 @@
+name: Pangu Kernel CI
+
+# One workflow, two triggers:
+#   workflow_dispatch - manual; only honored on refs/heads/9.0-337-ACK_Patch_Public
+#   schedule          - "00 12 * * 6" (Saturday 12:00 UTC), runs on the repo default
+#                       branch (currently 9.0) per GitHub mechanics. A schedule has
+#                       no inputs: build_mode=全量, all three KSU targets enabled,
+#                       include_resukisu=false, all feature checkboxes off.
+#
+# build_mode:
+#   全量  stock V9+P10 + every supported variant for bakasu/sukisu/kernelsu-next
+#         (+ ReSukiSU KSU-only when include_resukisu is checked). SUSFS/KPM and
+#         target checkboxes are ignored; all supported feature combinations are built.
+#   原始  stock V9+P10 only; every KSU selection is ignored.
+#   KSU   one variant per selected target using all checked applicable features
+#         (KSU-only when none apply). KPM is currently blocked on Linux 4.9 and
+#         skipped with a warning. ReKernel/DroidSpace are reserved placeholders.
+# See .github/README.md for the full semantics and limitations.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: '构建模式: 全量 / 原始 / KSU'
+        required: true
+        default: '全量'
+        type: choice
+        options:
+          - '全量'
+          - '原始'
+          - 'KSU'
+      include_resukisu:
+        description: '包含 ReSukiSU (KSU-only); 全量 与 KSU 模式生效'
+        required: false
+        default: false
+        type: boolean
+      ksu_bakasu:
+        description: 'KSU 模式目标: BakaSU'
+        required: false
+        default: true
+        type: boolean
+      ksu_sukisu:
+        description: 'KSU 模式目标: SukiSU'
+        required: false
+        default: true
+        type: boolean
+      ksu_ksunext:
+        description: 'KSU 模式目标: KernelSU-Next'
+        required: false
+        default: true
+        type: boolean
+      susfs:
+        description: 'KSU 模式扩展: SUSFS (bakasu/sukisu/kernelsu-next)'
+        required: false
+        default: false
+        type: boolean
+      kpm:
+        description: 'KSU 模式扩展: KPM (仅 sukisu; 4.9 当前阻塞，勾选会跳过并警告)'
+        required: false
+        default: false
+        type: boolean
+      rekernel:
+        description: '占位: ReKernel (未集成; 勾选仅警告)'
+        required: false
+        default: false
+        type: boolean
+      droidspace:
+        description: '占位: DroidSpace (未集成; 勾选仅警告)'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: '00 12 * * 6'
+
+# Checkout needs contents: read. Artifact upload/cache use the runner's runtime
+# token, not GITHUB_TOKEN, so no extra action permissions are needed.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare build matrix
+    # Manual runs are restricted to one branch. A schedule can only be created
+    # on the default branch by GitHub, so it is allowed as-is.
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/9.0-337-ACK_Patch_Public') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # KSU sources are cloned explicitly by the build script; do not fetch
+          # the stale tiann/KernelSU submodule listed in .gitmodules.
+          submodules: false
+
+      - name: Generate matrix
+        id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode }}
+          INCLUDE_RESUKISU: ${{ github.event.inputs.include_resukisu }}
+          KSU_BAKASU: ${{ github.event.inputs.ksu_bakasu }}
+          KSU_SUKISU: ${{ github.event.inputs.ksu_sukisu }}
+          KSU_KSUNEXT: ${{ github.event.inputs.ksu_ksunext }}
+          SUSFS: ${{ github.event.inputs.susfs }}
+          KPM: ${{ github.event.inputs.kpm }}
+          REKERNEL: ${{ github.event.inputs.rekernel }}
+          DROIDSPACE: ${{ github.event.inputs.droidspace }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/gen_matrix.py --output matrix.json
+          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+
+      # Warm the toolchain cache once in prepare so the matrix jobs do not all
+      # clone GCC 5.5 in parallel on a cold cache. Build jobs still have their
+      # own restore + clone fallback.
+      - name: Restore GCC 5.5 toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/linaro_gcc_5.5
+          key: pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-v1
+          restore-keys: |
+            pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-
+
+      - name: Fetch GCC 5.5 toolchain if missing
+        run: bash .github/scripts/setup_toolchain.sh
+
+  build:
+    name: Build ${{ matrix.device }} ${{ matrix.target }} ${{ matrix.variant }}
+    needs: prepare
+    # Re-assert the manual-branch restriction on the actual build jobs; a
+    # skipped prepare also skips this job through `needs`.
+    if: ${{ needs.prepare.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/9.0-337-ACK_Patch_Public')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # KSU sources are cloned explicitly by the build script; do not fetch
+          # the stale tiann/KernelSU submodule listed in .gitmodules.
+          submodules: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y binutils make python2 libssl-dev flex unzip \
+            ca-certificates xz-utils cpio device-tree-compiler git bc bison \
+            build-essential gcc-9 g++-9 gperf libelf-dev liblz4-tool lz4 \
+            libxml2-utils rsync zip zlib1g-dev curl
+          sudo ln -sf /usr/bin/python2.7 /usr/bin/python
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-9 100
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-9 100
+
+      - name: Restore GCC 5.5 toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/linaro_gcc_5.5
+          key: pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-v1
+          restore-keys: |
+            pangu-toolchain-linaro_gcc_5.5-${{ runner.os }}-
+
+      - name: Setup GCC 5.5 toolchain
+        run: bash .github/scripts/setup_toolchain.sh
+
+      - name: Build kernel and package boot images
+        env:
+          DEVICE: ${{ matrix.device }}
+          TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
+          VARIANT_SLUG: ${{ matrix.variant_slug }}
+          DEFCONFIG: ${{ matrix.defconfig }}
+          SUSFS: ${{ matrix.susfs }}
+          KPM: ${{ matrix.kpm }}
+          SUSFS_VERSION: ${{ matrix.susfs_version }}
+          KSU_REPO: ${{ matrix.ksu_repo }}
+          KSU_BRANCH: ${{ matrix.ksu_branch }}
+          KSU_CLONE_DIR: ${{ matrix.ksu_clone_dir }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash .github/scripts/build.sh
+
+      - name: Upload boot images
+        uses: actions/upload-artifact@v4
+        with:
+          # run_attempt keeps re-runs distinct; run_number is part of the name.
+          name: Pangu_${{ matrix.device }}_${{ matrix.target }}_${{ matrix.variant_slug }}_run${{ github.run_number }}_attempt${{ github.run_attempt }}
+          path: artifacts/${{ matrix.device }}_${{ matrix.target }}_${{ matrix.variant_slug }}
+          if-no-files-found: error
