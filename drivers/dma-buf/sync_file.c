@@ -84,6 +84,11 @@ struct sync_file *sync_file_create(struct fence *fence)
 {
 	struct sync_file *sync_file;
 
+    if (!fence) {
+        pr_err("%s: fence is NULL\n", __func__);
+        return NULL;
+    }
+
 	sync_file = sync_file_alloc();
 	if (!sync_file)
 		return NULL;
@@ -214,7 +219,7 @@ static struct sync_file *sync_file_merge(const char *name, struct sync_file *a,
 	a_fences = get_fences(a, &a_num_fences);
 	b_fences = get_fences(b, &b_num_fences);
 	if (a_num_fences > INT_MAX - b_num_fences)
-		return NULL;
+		goto err;
 
 	num_fences = a_num_fences + b_num_fences;
 

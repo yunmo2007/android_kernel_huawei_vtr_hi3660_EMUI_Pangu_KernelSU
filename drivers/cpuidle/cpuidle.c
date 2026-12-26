@@ -97,6 +97,26 @@ static int find_deepest_state(struct cpuidle_driver *drv,
 	return ret;
 }
 
+#ifdef CONFIG_IDLE_INJECT
+/**
+ * cpuidle_use_deepest_state - Set/clear governor override flag.
+ * @enable: New value of the flag.
+ *
+ * Set/unset the current CPU to use the deepest idle state (override governors
+ * going forward if set).
+ */
+void cpuidle_use_deepest_state(u64 latency_limit_ns)
+{
+    struct cpuidle_device *dev;
+
+    preempt_disable();
+    dev = cpuidle_get_device();
+    if (dev)
+        dev->forced_idle_latency_limit_ns = latency_limit_ns;
+    preempt_enable();
+}
+#endif
+
 #ifdef CONFIG_SUSPEND
 /**
  * cpuidle_find_deepest_state - Find the deepest available idle state.
@@ -104,9 +124,10 @@ static int find_deepest_state(struct cpuidle_driver *drv,
  * @dev: cpuidle device for the given CPU.
  */
 int cpuidle_find_deepest_state(struct cpuidle_driver *drv,
-			       struct cpuidle_device *dev)
+			       struct cpuidle_device *dev,
+			       u64 latency_limit_ns)
 {
-	return find_deepest_state(drv, dev, UINT_MAX, 0, false);
+	return find_deepest_state(drv, dev, latency_limit_ns, 0, false);
 }
 
 static void enter_freeze_proper(struct cpuidle_driver *drv,
@@ -152,9 +173,9 @@ int cpuidle_enter_freeze(struct cpuidle_driver *drv, struct cpuidle_device *dev)
 	 * that interrupts won't be enabled when it exits and allows the tick to
 	 * be frozen safely.
 	 */
-	index = find_deepest_state(drv, dev, UINT_MAX, 0, true);
+	index = cpuidle_find_deepest_state(drv, dev, U64_MAX);
 	if (index > 0)
-		enter_freeze_proper(drv, dev, index);
+		return cpuidle_enter(drv, dev, index);
 
 	return index;
 }

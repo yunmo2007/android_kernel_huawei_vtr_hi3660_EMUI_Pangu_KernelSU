@@ -78,10 +78,6 @@
 #include <linux/trace_clock.h>
 #endif
 
-#ifdef CONFIG_ANDROID_BINDER_IPC_32BIT
-#define BINDER_IPC_32BIT 1
-#endif
-
 #include <uapi/linux/android/binder.h>
 #include "binder_alloc.h"
 #include "binder_trace.h"
@@ -320,7 +316,7 @@ struct binder_device {
 struct binder_work {
 	struct list_head entry;
 
-	enum {
+	enum binder_work_type {
 		BINDER_WORK_TRANSACTION = 1,
 		BINDER_WORK_TRANSACTION_COMPLETE,
 		BINDER_WORK_RETURN_ERROR,
@@ -546,6 +542,9 @@ struct binder_priority {
  * @files                 files_struct for process
  *                        (protected by @files_lock)
  * @files_lock            mutex to protect @files
+ * @cred                  struct cred associated with the `struct file`
+ *                        in binder_open()
+ *                        (invariant after initialized)
  * @deferred_work_node:   element for binder_deferred_list
  *                        (protected by binder_deferred_lock)
  * @deferred_work:        bitmap of deferred work to perform
@@ -592,6 +591,7 @@ struct binder_proc {
 	struct task_struct *tsk;
 	struct files_struct *files;
 	struct mutex files_lock;
+	const struct cred *cred;
 	struct hlist_node deferred_work_node;
 	int deferred_work;
 	bool is_dead;
@@ -975,26 +975,6 @@ static struct binder_work *binder_dequeue_work_head_ilocked(
 	return w;
 }
 
-/**
- * binder_dequeue_work_head() - Dequeues the item at head of list
- * @proc:         binder_proc associated with list
- * @list:         list to dequeue head
- *
- * Removes the head of the list if there are items on the list
- *
- * Return: pointer dequeued binder_work, NULL if list was empty
- */
-static struct binder_work *binder_dequeue_work_head(
-					struct binder_proc *proc,
-					struct list_head *list)
-{
-	struct binder_work *w;
-
-	binder_inner_proc_lock(proc);
-	w = binder_dequeue_work_head_ilocked(list);
-	binder_inner_proc_unlock(proc);
-	return w;
-}
 
 #ifdef CONFIG_HW_BINDER_FG_REQ_FIRST
 static int binder_count_show(struct seq_file *m, void *unused)
@@ -1170,9 +1150,10 @@ err:
 static inline u64 binder_clock(void)
 {
 #ifdef CONFIG_TRACE_CLOCK
-	return trace_clock_local();
+        return trace_clock_local();
+#else
+        return 0;
 #endif
-	return 0;
 }
 #endif
 
@@ -1464,6 +1445,10 @@ static struct binder_node *binder_get_node_ilocked(struct binder_proc *proc,
 		else if (ptr > node->ptr)
 			n = n->rb_right;
 		else {
+            /* Added: If a node has lost its proc (releasing), it will be considered invalid */
+            if (unlikely(!node->proc)) {
+                return NULL;
+            }
 			/*
 			 * take an implicit weak reference
 			 * to ensure node stays alive until
@@ -2149,6 +2134,13 @@ static int binder_inc_ref_for_node(struct binder_proc *proc,
 	struct binder_ref *new_ref = NULL;
 	int ret = 0;
 
+    /* New checks to prevent incoming invalid pointers */
+    if (unlikely(!proc || !node)) {
+        pr_err_ratelimited("binder: %s: invalid proc=%pK node=%pK\n",
+                           __func__, proc, node);
+        return -EINVAL;
+    }
+
 	binder_proc_lock(proc);
 	ref = binder_get_ref_for_node_olocked(proc, node, NULL);
 	if (!ref) {
@@ -2161,6 +2153,18 @@ static int binder_inc_ref_for_node(struct binder_proc *proc,
 	}
 	ret = binder_inc_ref_olocked(ref, strong, target_list);
 	*rdata = ref->data;
+	if (ret && ref == new_ref) {
+		/*
+		 * Cleanup the failed reference here as the target
+		 * could now be dead and have already released its
+		 * references by now. Calling on the new reference
+		 * with strong=0 and a tmp_refs will not decrement
+		 * the node. The new_ref gets kfree'd below.
+		 */
+		binder_cleanup_ref_olocked(new_ref);
+		ref = NULL;
+	}
+
 	binder_proc_unlock(proc);
 	if (new_ref && ref != new_ref)
 		/*
@@ -2671,6 +2675,11 @@ static int binder_translate_binder(struct flat_binder_object *fp,
 		if (!node)
 			return -ENOMEM;
 	}
+    /* Added: Check if the node is still valid (proc is not null) */
+    if (unlikely(!node->proc)) {
+        binder_put_node(node);
+        return -EINVAL;
+    }
 	if (fp->cookie != node->cookie) {
 		binder_user_error("%d:%d sending u%016llx node %d, cookie mismatch %016llx != %016llx\n",
 				  proc->pid, thread->pid, (u64)fp->binder,
@@ -2679,7 +2688,7 @@ static int binder_translate_binder(struct flat_binder_object *fp,
 		ret = -EINVAL;
 		goto done;
 	}
-	if (security_binder_transfer_binder(proc->tsk, target_proc->tsk)) {
+	if (security_binder_transfer_binder(proc->cred, target_proc->cred)) {
 		ret = -EPERM;
 		goto done;
 	}
@@ -2725,7 +2734,7 @@ static int binder_translate_handle(struct flat_binder_object *fp,
 				  proc->pid, thread->pid, fp->handle);
 		return -EINVAL;
 	}
-	if (security_binder_transfer_binder(proc->tsk, target_proc->tsk)) {
+	if (security_binder_transfer_binder(proc->cred, target_proc->cred)) {
 		ret = -EPERM;
 		goto done;
 	}
@@ -2809,7 +2818,7 @@ static int binder_translate_fd(int fd,
 		ret = -EBADF;
 		goto err_fget;
 	}
-	ret = security_binder_transfer_file(proc->tsk, target_proc->tsk, file);
+	ret = security_binder_transfer_file(proc->cred, target_proc->cred, file);
 	if (ret < 0) {
 		ret = -EPERM;
 		goto err_security;
@@ -3199,6 +3208,9 @@ static void binder_transaction(struct binder_proc *proc,
 			if (target_node && target_proc == proc) {
 				binder_user_error("%d:%d got transaction to context manager from process owning it\n",
 						  proc->pid, thread->pid);
+				pr_err_ratelimited("binder: %d:%d tried to send transaction to itself (node %d, ptr %llx, cookie %llx)\n",
+					proc->pid, thread->pid, target_node->debug_id,
+					(u64)target_node->ptr, (u64)target_node->cookie);
 				return_error = BR_FAILED_REPLY;
 				return_error_param = -EINVAL;
 				return_error_line = __LINE__;
@@ -3229,8 +3241,14 @@ static void binder_transaction(struct binder_proc *proc,
 #endif
 
 		e->to_node = target_node->debug_id;
-		if (security_binder_transaction(proc->tsk,
-						target_proc->tsk) < 0) {
+		if (WARN_ON(proc == target_proc)) {
+			return_error = BR_FAILED_REPLY;
+			return_error_param = -EINVAL;
+			return_error_line = __LINE__;
+			goto err_invalid_target_handle;
+		}
+		if (security_binder_transaction(proc->cred,
+						target_proc->cred) < 0) {
 			return_error = BR_FAILED_REPLY;
 			return_error_param = -EPERM;
 			return_error_line = __LINE__;
@@ -3776,34 +3794,17 @@ static int binder_thread_write(struct binder_proc *proc,
 		case BC_DECREFS: {
 			uint32_t target;
 			const char *debug_string;
-			bool strong = cmd == BC_ACQUIRE || cmd == BC_RELEASE;
-			bool increment = cmd == BC_INCREFS || cmd == BC_ACQUIRE;
+			bool strong = (cmd == BC_ACQUIRE || cmd == BC_RELEASE);
+			bool increment = (cmd == BC_INCREFS || cmd == BC_ACQUIRE);
 			struct binder_ref_data rdata;
+			struct binder_ref *ref = NULL;
+			int ret = 0;
 
 			if (get_user(target, (uint32_t __user *)ptr))
 				return -EFAULT;
-
 			ptr += sizeof(uint32_t);
-			ret = -1;
-			if (increment && !target) {
-				struct binder_node *ctx_mgr_node;
-				mutex_lock(&context->context_mgr_node_lock);
-				ctx_mgr_node = context->binder_context_mgr_node;
-				if (ctx_mgr_node)
-					ret = binder_inc_ref_for_node(
-							proc, ctx_mgr_node,
-							strong, NULL, &rdata);
-				mutex_unlock(&context->context_mgr_node_lock);
-			}
-			if (ret)
-				ret = binder_update_ref_for_handle(
-						proc, target, increment, strong,
-						&rdata);
-			if (!ret && rdata.desc != target) {
-				binder_user_error("%d:%d tried to acquire reference to desc %d, got %d instead\n",
-					proc->pid, thread->pid,
-					target, rdata.desc);
-			}
+
+			/* Set debug_string based on command */
 			switch (cmd) {
 			case BC_INCREFS:
 				debug_string = "IncRefs";
@@ -3819,17 +3820,113 @@ static int binder_thread_write(struct binder_proc *proc,
 				debug_string = "DecRefs";
 				break;
 			}
+
+			/*
+			 * Handle 0 is reserved for the context manager.
+			 * For any command targeting handle 0, we always obtain
+			 * the ref via binder_get_ref_for_node_olocked().
+			 * If the ref does not exist yet and we are incrementing,
+			 * we create a new ref.
+			 * This ensures the ref exists and avoids "invalid ref 0".
+			 */
+			if (target == 0 && context->binder_context_mgr_node) {
+				/* Reject operations from the context manager process itself */
+				if (context->binder_context_mgr_node->proc == proc) {
+					binder_user_error("%d:%d context manager tried to %s handle 0\n",
+							  proc->pid, thread->pid, debug_string);
+					ret = -EINVAL;
+					break;
+				}
+				binder_proc_lock(proc);
+				/* First try to get existing ref */
+				ref = binder_get_ref_for_node_olocked(proc,
+						context->binder_context_mgr_node, NULL);
+				if (!ref && increment) {
+					/* No ref yet, and we are incrementing -> create a new ref */
+					struct binder_ref *new_ref;
+					new_ref = kzalloc(sizeof(*new_ref), GFP_KERNEL);
+					if (!new_ref) {
+						binder_proc_unlock(proc);
+						ret = -ENOMEM;
+						break;
+					}
+					ref = binder_get_ref_for_node_olocked(proc,
+							context->binder_context_mgr_node, new_ref);
+					if (ref != new_ref) {
+						/* Another thread already created the ref, free our copy */
+						kfree(new_ref);
+					}
+					if (!ref) {
+						/* Should never happen, but handle gracefully */
+						binder_proc_unlock(proc);
+						binder_user_error("%d:%d %s failed: cannot get or create ref for context manager (handle 0)\n",
+								  proc->pid, thread->pid, debug_string);
+						ret = -EINVAL;
+						break;
+					}
+				}
+				if (ref) {
+					rdata = ref->data;
+					if (increment) {
+						ret = binder_inc_ref_olocked(ref, strong, NULL);
+						if (!ret)
+							rdata = ref->data; /* update after inc */
+					} else {
+						bool delete_ref = binder_dec_ref_olocked(ref, strong);
+						if (!delete_ref)
+							rdata = ref->data;
+						else
+							ret = 0; /* ref already freed, no further action */
+					}
+				} else {
+					/* ref is NULL and we are not incrementing (i.e., decrement on non-existent ref) */
+					binder_user_error("%d:%d %s failed: cannot get ref for context manager (handle 0)\n",
+							  proc->pid, thread->pid, debug_string);
+					ret = -EINVAL;
+				}
+				binder_proc_unlock(proc);
+			} else {
+				/* Normal handle: look up ref and apply inc/dec */
+				binder_proc_lock(proc);
+				ref = binder_get_ref_olocked(proc, target, strong);
+				if (ref) {
+					rdata = ref->data;
+					if (increment) {
+						ret = binder_inc_ref_olocked(ref, strong, NULL);
+						if (!ret)
+							rdata = ref->data;
+					} else {
+						bool delete_ref = binder_dec_ref_olocked(ref, strong);
+						if (!delete_ref)
+							rdata = ref->data;
+					}
+				} else {
+					ret = -EINVAL;
+				}
+				binder_proc_unlock(proc);
+			}
+
 			if (ret) {
 				binder_user_error("%d:%d %s %d refcount change on invalid ref %d ret %d\n",
-					proc->pid, thread->pid, debug_string,
-					strong, target, ret);
+						  proc->pid, thread->pid, debug_string,
+						  strong, target, ret);
 				break;
 			}
+
 			binder_debug(BINDER_DEBUG_USER_REFS,
 				     "%d:%d %s ref %d desc %d s %d w %d\n",
 				     proc->pid, thread->pid, debug_string,
 				     rdata.debug_id, rdata.desc, rdata.strong,
 				     rdata.weak);
+
+			/* If decrement caused ref to be deleted, free it */
+			if (!increment && ref && ref->data.strong == 0 && ref->data.weak == 0) {
+				/*
+				 * binder_dec_ref_olocked already calls binder_cleanup_ref_olocked
+				 * when counts reach zero, but we must free the ref memory.
+				 */
+				binder_free_ref(ref);
+			}
 			break;
 		}
 		case BC_INCREFS_DONE:
@@ -3914,6 +4011,11 @@ static int binder_thread_write(struct binder_proc *proc,
 			if (get_user(data_ptr, (binder_uintptr_t __user *)ptr))
 				return -EFAULT;
 			ptr += sizeof(binder_uintptr_t);
+	
+			/* Hold proc reference to prevent free during operation */
+			binder_inner_proc_lock(proc);
+			proc->tmp_ref++;
+			binder_inner_proc_unlock(proc);
 
 			buffer = binder_alloc_prepare_to_free(&proc->alloc,
 							      data_ptr);
@@ -3929,6 +4031,7 @@ static int binder_thread_write(struct binder_proc *proc,
 						proc->pid, thread->pid,
 						(u64)data_ptr);
 				}
+				binder_proc_dec_tmpref(proc);
 				break;
 			}
 			binder_debug(BINDER_DEBUG_FREE_BUFFER,
@@ -3963,6 +4066,7 @@ static int binder_thread_write(struct binder_proc *proc,
 			trace_binder_transaction_buffer_release(buffer);
 			binder_transaction_buffer_release(proc, buffer, NULL);
 			binder_alloc_free_buf(&proc->alloc, buffer);
+			binder_proc_dec_tmpref(proc);
 			break;
 		}
 
@@ -4438,7 +4542,7 @@ retry:
 			e->cmd = BR_OK;
 			ptr += sizeof(uint32_t);
 
-			binder_stat_br(proc, thread, cmd);
+			binder_stat_br(proc, thread, e->cmd);
 		} break;
 		case BINDER_WORK_TRANSACTION_COMPLETE: {
 			binder_inner_proc_unlock(proc);
@@ -4720,13 +4824,17 @@ static void binder_release_work(struct binder_proc *proc,
 				struct list_head *list)
 {
 	struct binder_work *w;
+	enum binder_work_type wtype;
 
 	while (1) {
-		w = binder_dequeue_work_head(proc, list);
+		binder_inner_proc_lock(proc);
+		w = binder_dequeue_work_head_ilocked(list);
+		wtype = w ? w->type : 0;
+		binder_inner_proc_unlock(proc);
 		if (!w)
 			return;
 
-		switch (w->type) {
+		switch (wtype) {
 		case BINDER_WORK_TRANSACTION: {
 			struct binder_transaction *t;
 
@@ -4760,9 +4868,11 @@ static void binder_release_work(struct binder_proc *proc,
 			kfree(death);
 			binder_stats_deleted(BINDER_STAT_DEATH);
 		} break;
+		case BINDER_WORK_NODE:
+			break;
 		default:
 			pr_err("unexpected work type, %d, not freed\n",
-			       w->type);
+			       wtype);
 			break;
 		}
 	}
@@ -4836,6 +4946,7 @@ static void binder_free_proc(struct binder_proc *proc)
 	BUG_ON(!list_empty(&proc->delivered_death));
 	binder_alloc_deferred_release(&proc->alloc);
 	put_task_struct(proc->tsk);
+	put_cred(proc->cred);
 	binder_stats_deleted(BINDER_STAT_PROC);
 	kfree(proc);
 }
@@ -4916,18 +5027,17 @@ static int binder_thread_release(struct binder_proc *proc,
 	 * waitqueue_active() is safe to use here because we're holding
 	 * the inner lock.
 	 */
-	if ((thread->looper & BINDER_LOOPER_STATE_POLL) &&
-	    waitqueue_active(&thread->wait)) {
-		wake_up_poll(&thread->wait, POLLHUP | POLLFREE);
-	}
+	if (thread->looper & BINDER_LOOPER_STATE_POLL)
+		wake_up_pollfree(&thread->wait);
 
 	binder_inner_proc_unlock(thread->proc);
 
 	/*
-	 * This is needed to avoid races between wake_up_poll() above and
-	 * and ep_remove_waitqueue() called for other reasons (eg the epoll file
-	 * descriptor being closed); ep_remove_waitqueue() holds an RCU read
-	 * lock, so we can be sure it's done after calling synchronize_rcu().
+	 * This is needed to avoid races between wake_up_pollfree() above and
+	 * someone else removing the last entry from the queue for other reasons
+	 * (e.g. ep_remove_wait_queue() being called due to an epoll file
+	 * descriptor being closed).  Such other users hold an RCU read lock, so
+	 * we can be sure they're done after we call synchronize_rcu().
 	 */
 	if (thread->looper & BINDER_LOOPER_STATE_POLL)
 		synchronize_rcu();
@@ -5049,7 +5159,7 @@ static int binder_ioctl_set_ctx_mgr(struct file *filp,
 		ret = -EBUSY;
 		goto out;
 	}
-	ret = security_binder_set_context_mgr(proc->tsk);
+	ret = security_binder_set_context_mgr(proc->cred);
 	if (ret < 0)
 		goto out;
 	if (uid_valid(context->binder_context_mgr_uid)) {
@@ -5379,6 +5489,7 @@ static int binder_open(struct inode *nodp, struct file *filp)
 	get_task_struct(current->group_leader);
 	proc->tsk = current->group_leader;
 	mutex_init(&proc->files_lock);
+	proc->cred = get_cred(filp->f_cred);
 	INIT_LIST_HEAD(&proc->todo);
 #ifdef CONFIG_HW_BINDER_FG_REQ_FIRST
 	INIT_LIST_HEAD(&proc->fg_todo);
@@ -5703,44 +5814,53 @@ binder_defer_work(struct binder_proc *proc, enum binder_deferred_state defer)
 }
 
 static void print_binder_transaction_ilocked(struct seq_file *m,
-					     struct binder_proc *proc,
-					     const char *prefix,
-					     struct binder_transaction *t)
+                                             struct binder_proc *proc,
+                                             const char *prefix,
+                                             struct binder_transaction *t)
 {
-	struct binder_proc *to_proc;
-	struct binder_buffer *buffer = t->buffer;
+        struct binder_proc *to_proc;
+        struct binder_buffer *buffer = t->buffer;
 
-	spin_lock(&t->lock);
-	to_proc = t->to_proc;
-	seq_printf(m,
-		   "%s %d: %pK from %d:%d to %d:%d code %x flags %x pri %d:%d r%d",
-		   prefix, t->debug_id, t,
-		   t->from ? t->from->proc->pid : 0,
-		   t->from ? t->from->pid : 0,
-		   to_proc ? to_proc->pid : 0,
-		   t->to_thread ? t->to_thread->pid : 0,
-		   t->code, t->flags, t->priority.sched_policy,
-		   t->priority.prio, t->need_reply);
-	spin_unlock(&t->lock);
+        spin_lock(&t->lock);
+        to_proc = t->to_proc;
+        seq_printf(m,
+                   "%s %d: %pK from %d:%d to %d:%d code %x flags %x pri %ld r%d",
+                   prefix, t->debug_id, t,
+                   t->from ? t->from->proc->pid : 0,
+                   t->from ? t->from->pid : 0,
+                   to_proc ? to_proc->pid : 0,
+                   t->to_thread ? t->to_thread->pid : 0,
+                   t->code, t->flags, t->priority.prio, t->need_reply);
+        spin_unlock(&t->lock);
 
-	if (proc != to_proc) {
-		/*
-		 * Can only safely deref buffer if we are holding the
-		 * correct proc inner lock for this node
-		 */
-		seq_puts(m, "\n");
-		return;
-	}
+        if (proc != to_proc) {
+                /*
+                 * Can only safely deref buffer if we are holding the
+                 * correct proc inner lock for this node
+                 */
+                seq_puts(m, "\n");
+                return;
+        }
 
-	if (buffer == NULL) {
-		seq_puts(m, " buffer free\n");
-		return;
-	}
-	if (buffer->target_node)
-		seq_printf(m, " node %d", buffer->target_node->debug_id);
-	seq_printf(m, " size %zd:%zd data %pK\n",
-		   buffer->data_size, buffer->offsets_size,
-		   buffer->data);
+        if (buffer == NULL) {
+                seq_puts(m, " buffer free\n");
+                return;
+        }
+
+        if (buffer->target_node)
+                seq_printf(m, " node %d", buffer->target_node->debug_id);
+        seq_printf(m, " size %zd:%zd data %pK\n",
+                   buffer->data_size, buffer->offsets_size,
+                   buffer->data);
+}
+
+static void print_binder_buffer(struct seq_file *m, const char *prefix,
+                                struct binder_buffer *buffer)
+{
+        seq_printf(m, "%s %d: %pK size %zd:%zd %s\n",
+                   prefix, buffer->debug_id, buffer->data,
+                   buffer->data_size, buffer->offsets_size,
+                   buffer->data);
 }
 
 static void print_binder_work_ilocked(struct seq_file *m,

@@ -16,19 +16,29 @@
 #include "fscrypt_private.h"
 
 /*
- * check whether an encryption policy is consistent with an encryption context
+ * check whether the policy is consistent with the encryption context
+ * for the inode
  */
-static bool is_encryption_context_consistent_with_policy(
-				const struct fscrypt_context *ctx,
+static int is_encryption_context_consistent_with_policy(struct inode *inode,
 				const struct fscrypt_policy *policy)
 {
-	return memcmp(ctx->master_key_descriptor, policy->master_key_descriptor,
-		      FS_KEY_DESCRIPTOR_SIZE) == 0 &&
-		(ctx->flags == policy->flags) &&
-		(ctx->contents_encryption_mode ==
-		 policy->contents_encryption_mode) &&
-		(ctx->filenames_encryption_mode ==
-		 policy->filenames_encryption_mode);
+	struct fscrypt_context ctx;
+	int res;
+
+	if (!inode->i_sb->s_cop->get_context)
+		return 0;
+
+	res = inode->i_sb->s_cop->get_context(inode, &ctx, sizeof(ctx), NULL);
+	if (res != sizeof(ctx))
+		return 0;
+
+	return (memcmp(ctx.master_key_descriptor, policy->master_key_descriptor,
+			FS_KEY_DESCRIPTOR_SIZE) == 0 &&
+			(ctx.flags == policy->flags) &&
+			(ctx.contents_encryption_mode ==
+			 policy->contents_encryption_mode) &&
+			(ctx.filenames_encryption_mode ==
+			 policy->filenames_encryption_mode));
 }
 
 static int create_encryption_context_from_policy(struct inode *inode,
@@ -69,7 +79,7 @@ static int create_encryption_context_from_policy(struct inode *inode,
 				FS_KEY_DESC_PREFIX, FS_KEY_DESC_PREFIX_SIZE);
 	if (IS_ERR(keyring_key)) {
 		if (inode->i_sb->s_cop->key_prefix) {
-			u8 *prefix = inode->i_sb->s_cop->key_prefix;
+			const u8 *prefix = inode->i_sb->s_cop->key_prefix;
 			int prefix_size;
 
 			prefix_size = strlen(prefix);
@@ -100,11 +110,14 @@ got_key:
 
 	master_key = (struct fscrypt_key *)ukp->data;
 	//force the size equal to FS_AES_256_GCM_KEY_SIZE since user space might pass FS_AES_256_XTS_KEY_SIZE
-	master_key->size = FS_AES_256_GCM_KEY_SIZE;
-	if (master_key->size != FS_AES_256_GCM_KEY_SIZE) {
+	if (master_key->size == FS_AES_256_XTS_KEY_SIZE) {
+		/* The XTS key contains two parts, each 32 bytes, for a total of 64 bytes. For GCM we only need 32 bytes */
+		master_key->size = FS_AES_256_GCM_KEY_SIZE;
+	} else if (master_key->size != FS_AES_256_GCM_KEY_SIZE) {
 		printk_once(KERN_WARNING
-				"%s: key size incorrect: %d\n",
-				__func__, master_key->size);
+				"%s: key size incorrect: %d (expected %d or %d)\n",
+				__func__, master_key->size, 
+				FS_AES_256_GCM_KEY_SIZE, FS_AES_256_XTS_KEY_SIZE);
 		res = -ENOKEY;
 		up_read(&keyring_key->sem);
 		goto out;
@@ -166,18 +179,20 @@ int fscrypt_ioctl_set_policy(struct file *filp, const void __user *arg)
 	if (ret == -ENODATA) {
 		if (!S_ISDIR(inode->i_mode))
 			ret = -ENOTDIR;
+		else if (IS_DEADDIR(inode))
+			ret = -ENOENT;
+		else if (!inode->i_sb->s_cop->empty_dir)
+			ret = -EOPNOTSUPP;
 		else if (!inode->i_sb->s_cop->empty_dir(inode))
 			ret = -ENOTEMPTY;
 		else
 			ret = create_encryption_context_from_policy(inode,
 								    &policy);
-	} else if (ret == sizeof(ctx) &&
-		   is_encryption_context_consistent_with_policy(&ctx,
-								&policy)) {
-		/* The file already uses the same encryption policy. */
-		ret = 0;
-	} else if (ret >= 0 || ret == -ERANGE) {
-		/* The file already uses a different encryption policy. */
+	} else if (!is_encryption_context_consistent_with_policy(inode,
+								 &policy)) {
+		printk(KERN_WARNING
+		       "%s: Policy inconsistent with encryption context\n",
+		       __func__);
 		ret = -EEXIST;
 	}
 
@@ -236,8 +251,7 @@ EXPORT_SYMBOL(fscrypt_ioctl_get_policy);
  * malicious offline violations of this constraint, while the link and rename
  * checks are needed to prevent online violations of this constraint.
  *
- * Return: 1 if permitted, 0 if forbidden.  If forbidden, the caller must fail
- * the filesystem operation with EPERM.
+ * Return: 1 if permitted, 0 if forbidden.
  */
 int fscrypt_has_permitted_context(struct inode *parent, struct inode *child)
 {

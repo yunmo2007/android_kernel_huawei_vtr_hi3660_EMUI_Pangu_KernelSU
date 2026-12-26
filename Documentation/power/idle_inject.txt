@@ -1,0 +1,119 @@
+=====================================
+CPU Idle Injection Framework
+=====================================
+
+:Author: Daniel Lezcano <daniel.lezcano@linaro.org>
+:Updated: yunmo2007 <rensheng187@qq.com> (for hi3660 and kernel 4.9)
+
+Introduction
+============
+The idle injection framework provides a way to force CPUs to enter idle
+states for a specified fraction of time over a specified period. This is
+useful for thermal management (cooling) and power capping.
+
+The framework relies on per-CPU kthreads (SCHED_FIFO) that call
+`play_idle_precise()` to inject idle cycles. A high-resolution timer
+controls the injection period.
+
+Kernel Configuration
+====================
+- CONFIG_IDLE_INJECT: enable idle injection framework (depends on CPU_IDLE)
+- CONFIG_CPU_IDLE_THERMAL: enable CPU idle cooling device (depends on IDLE_INJECT)
+
+API Description
+===============
+
+1. `play_idle_precise(duration_ns, latency_ns)`
+   - Forces the current CPU to enter the deepest idle state allowed by
+     `latency_ns` for at least `duration_ns` nanoseconds.
+   - Must be called from a FIFO kthread with affinity to a single CPU.
+   - Returns when the time has elapsed or a reschedule is needed.
+
+2. `play_idle(duration_us)` (wrapper)
+   - Calls `play_idle_precise(duration_us * NSEC_PER_USEC, U64_MAX)`.
+
+3. `cpuidle_use_deepest_state(latency_limit_ns)`
+   - Overrides the governor for the current CPU, forcing selection of the
+     deepest idle state whose exit latency is <= `latency_limit_ns`.
+   - Set to 0 to restore normal governor operation.
+
+4. `idle_inject_register(cpumask)`
+   - Creates an idle injection control device for the given CPU mask.
+   - Returns a `struct idle_inject_device *`.
+
+5. `idle_inject_set_duration(ii_dev, run_duration_us, idle_duration_us)`
+   - Sets the run and idle durations for the injection cycle.
+
+6. `idle_inject_start(ii_dev)` / `idle_inject_stop(ii_dev)`
+   - Starts/stops the periodic idle injection.
+
+7. `idle_inject_get_duration()` and `idle_inject_set_latency()` helpers.
+
+Cooling Device Registration
+===========================
+The driver `cpuidle_cooling.c` registers a thermal cooling device for each
+cpuidle driver (cluster). It uses the idle injection framework to implement
+cooling states 0–100%, where the state represents the idle injection ratio.
+
+Device tree bindings (optional):
+- `thermal-idle` node under a CPU node:
+  - `duration-us`: idle duration in microseconds (default: TICK_USEC)
+  - `exit-latency-us`: maximum exit latency allowed (default: UINT_MAX)
+
+If no DT node is present, dynamic calculation of idle duration is used,
+considering CPU usage, battery level, and cluster type (big/little).
+
+Sysfs Interface
+================
+Under `/sys/kernel/idle_cooling/`:
+
+General controls:
+- `temp_high` / `temp_low`: temperature thresholds for injection (milliCelsius)
+- `check_ms`: temperature check interval (ms)
+- `inject_little` / `inject_big`: maximum injection percentage for each cluster
+  (actual percentage may be reduced by other factors)
+- `auto_control`: 1 = automatic thermal control, 0 = manual
+- `reset_defaults`: write 1 to reset all tunables to default
+
+Advanced controls (added for performance awareness):
+- `progressive_control`: 1 = linear scaling between temp_low and temp_high,
+  0 = binary on/off (default: 1)
+- `screen_aware`: 1 = pause injection when screen is on (active use),
+  0 = ignore screen state (default: 1)
+- `load_threshold`: system load percentage (0-100) above which injection
+  percentage is linearly reduced to avoid impacting foreground tasks
+  (default: 50). The load is approximated by `nr_running() / num_online_cpus()`.
+
+Per-cluster directories (`little/`, `big/`) each contain:
+- `idle_duration_us`: idle duration in microseconds (read/write; 0 restores
+  dynamic calculation)
+
+Driver Implementation Notes (for hi3660)
+========================================
+- The hisi-multidrv-cpuidle driver downgrades cluster sleep requests to
+  per-CPU sleep (state1) when not all cluster CPUs are idle, preventing
+  -1 errors and WFI fallback.
+- `cpuidle_cooling.c` uses `kcpustat_cpu` to compute CPU usage for dynamic
+  duration calculation (requires CONFIG_POWER_SUPPLY for battery awareness).
+- The temperature control thread runs as a kernel thread (`idle_control`)
+  and applies all factors (temperature, load, screen state) to compute the
+  final injection percentage.
+
+Performance Mode / Load Awareness
+=================================
+When `load_threshold` is set (default 50%), the system continuously monitors
+the run queue length. If the load exceeds the threshold, the injection
+percentage is scaled down linearly, reducing interference with interactive
+tasks. This is particularly useful for maintaining UI smoothness.
+
+Screen Awareness
+=================
+When `screen_aware` is enabled, idle injection is automatically paused while
+the screen is on (indicating user interaction). Injection resumes only when
+the screen is off, ensuring that thermal mitigation does not affect user
+experience.
+
+References
+==========
+- Original code from Linaro, adapted for hi3660.
+- See `drivers/powercap/idle_inject.c`, `drivers/thermal/cpuidle_cooling.c`.

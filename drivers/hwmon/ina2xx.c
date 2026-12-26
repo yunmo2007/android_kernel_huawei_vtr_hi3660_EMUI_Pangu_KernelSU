@@ -17,7 +17,7 @@
  * Bi-directional Current/Power Monitor with I2C Interface
  * Datasheet: http://www.ti.com/product/ina230
  *
- * Copyright (C) 2012 Lothar Felten <l-felten@ti.com>
+ * Copyright (C) 2012 Lothar Felten <lothar.felten@gmail.com>
  * Thanks to Jan Volkering
  *
  * This program is free software; you can redistribute it and/or modify
@@ -270,8 +270,9 @@ static int ina2xx_get_value(struct ina2xx_data *data, u8 reg,
 		val = regval * data->config->power_lsb;
 		break;
 	case INA2XX_CURRENT:
-		/* signed register, LSB=1mA (selected), in mA */
-		val = (s16)regval;
+		/* signed register, result in mA */
+		val = (s16)regval * data->current_lsb_uA;
+		val = DIV_ROUND_CLOSEST(val, 1000);
 		break;
 	case INA2XX_CALIBRATION:
 		val = DIV_ROUND_CLOSEST(data->config->calibration_factor,
@@ -303,31 +304,53 @@ static ssize_t ina2xx_show_value(struct device *dev,
 			ina2xx_get_value(data, attr->index, regval));
 }
 
-static ssize_t ina2xx_set_shunt(struct device *dev,
-				struct device_attribute *da,
-				const char *buf, size_t count)
+/*
+ * In order to keep calibration register value fixed, the product
+ * of current_lsb and shunt_resistor should also be fixed and equal
+ * to shunt_voltage_lsb = 1 / shunt_div multiplied by 10^9 in order
+ * to keep the scale.
+ */
+static int ina2xx_set_shunt(struct ina2xx_data *data, long val)
 {
-	unsigned long val;
-	int status;
-	struct ina2xx_data *data = dev_get_drvdata(dev);
+    if (val <= 0 || val > data->config->calibration_factor)
+        return -EINVAL;
 
-	status = kstrtoul(buf, 10, &val);
-	if (status < 0)
-		return status;
+    mutex_lock(&data->config_lock);
+    data->rshunt = val;
+    mutex_unlock(&data->config_lock);
 
-	if (val == 0 ||
-	    /* Values greater than the calibration factor make no sense. */
-	    val > data->config->calibration_factor)
-		return -EINVAL;
+    return 0;
+}
 
-	mutex_lock(&data->config_lock);
-	data->rshunt = val;
-	status = ina2xx_calibrate(data);
-	mutex_unlock(&data->config_lock);
-	if (status < 0)
-		return status;
+static ssize_t ina2xx_show_shunt(struct device *dev,
+                  struct device_attribute *da,
+                  char *buf)
+{
+    struct ina2xx_data *data = dev_get_drvdata(dev);
+    return snprintf(buf, PAGE_SIZE, "%li\n", data->rshunt);
+}
 
-	return count;
+static ssize_t ina2xx_store_shunt(struct device *dev,
+                  struct device_attribute *da,
+                  const char *buf, size_t count)
+{
+    unsigned long val;
+    int status;
+    struct ina2xx_data *data = dev_get_drvdata(dev);
+
+    status = kstrtoul(buf, 10, &val);
+    if (status < 0)
+        return status;
+
+    status = ina2xx_set_shunt(data, val);
+    if (status < 0)
+        return status;
+
+    status = ina2xx_calibrate(data);
+    if (status < 0)
+        return status;
+
+    return count;
 }
 
 static ssize_t ina226_set_interval(struct device *dev,
@@ -386,8 +409,8 @@ static SENSOR_DEVICE_ATTR(power1_input, S_IRUGO, ina2xx_show_value, NULL,
 
 /* shunt resistance */
 static SENSOR_DEVICE_ATTR(shunt_resistor, S_IRUGO | S_IWUSR,
-			  ina2xx_show_value, ina2xx_set_shunt,
-			  INA2XX_CALIBRATION);
+              ina2xx_show_shunt, ina2xx_store_shunt,
+              INA2XX_CALIBRATION);
 
 /* update interval (ina226 only) */
 static SENSOR_DEVICE_ATTR(update_interval, S_IRUGO | S_IWUSR,

@@ -109,10 +109,9 @@ struct ion_handle *ion_alloc(struct ion_client *client, size_t len,
 			     size_t align, unsigned int heap_id_mask,
 			     unsigned int flags);
 
-
 struct ion_handle *__ion_alloc(struct ion_client *client, size_t len,
-			     size_t align, unsigned int heap_id_mask,
-			     unsigned int flags, bool grab_handle);
+			       size_t align, unsigned int heap_id_mask,
+			       unsigned int flags, bool grab_handle);
 
 /**
  * ion_free - free a handle
@@ -169,7 +168,7 @@ int ion_map_iommu(struct ion_client *client, struct ion_handle *handle,
  * @client:	the client
  * @handle:	the handle
  */
-void ion_unmap_iommu(struct ion_client *client, struct ion_handle *handle);
+int ion_unmap_iommu(struct ion_client *client, struct ion_handle *handle);
 
 /**
  * ion_change_flags() - change buffer flags

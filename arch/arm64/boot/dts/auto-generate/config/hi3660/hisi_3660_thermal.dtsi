@@ -27,6 +27,8 @@
 
 			hisi,tsensor_adc_start_value = <116>;
 			hisi,tsensor_adc_end_value = <922>;
+			hisi,pvtsensor_adc_start_value = <116>;
+			hisi,pvtsensor_adc_end_value = <922>;
 			hisi_tsens_cluster0 {
 				temp_throttling = <0>;
 				temp_shutdown = <105>;
@@ -203,21 +205,31 @@
 				};
 
 				cooling-maps {
-				           map0 {
-				                   trip = <&target>;
-				                   cooling-device = <&cluster0 0xffffffff 0xffffffff 0x1>;
-				                   contribution = <768>;
-				           };
-				           map1 {
-				                   trip = <&target>;
-				                   cooling-device = <&cluster1 0xffffffff 0xffffffff 0x1>;
-				                   contribution = <256>;
-				           };
-				           map2 {
-				                   trip = <&target>;
-				                   cooling-device = <&gpu 0xffffffff 0xffffffff 0x1>;
-				                   contribution = <768>;
-				           };
+				           	map0 {
+				                trip = <&target>;
+				                cooling-device = <&cluster0 0xffffffff 0xffffffff 0x1>;
+				            	contribution = <768>;
+				           	};
+				        	map1 {
+				                trip = <&target>;
+				                cooling-device = <&cluster1 0xffffffff 0xffffffff 0x1>;
+				                contribution = <256>;
+				        	};
+				        	map2 {
+				            	trip = <&target>;
+								cooling-device = <&gpu 0xffffffff 0xffffffff 0x1>;
+								contribution = <768>;
+							};
+							map3 {
+								trip = <&target>;
+								cooling-device = <&little0 0 100>;
+								contribution = <512>;
+							};
+							map4 {
+								trip = <&target>;
+								cooling-device = <&big0 0 100>;
+								contribution = <256>;
+							};
 				};
 			};
 		};

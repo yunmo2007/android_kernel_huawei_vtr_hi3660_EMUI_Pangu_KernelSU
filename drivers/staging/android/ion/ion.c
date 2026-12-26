@@ -16,6 +16,7 @@
  */
 #define pr_fmt(fmt) "[ION: ]" fmt
 
+#include <linux/atomic.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -51,6 +52,7 @@
 #include "ion.h"
 #include "ion_priv.h"
 #include "compat_ion.h"
+#include <linux/version.h>
 
 #define HISI_ION_FLUSH_ALL_CPUS_CACHES	(0x800000) /*8MB*/
 
@@ -127,6 +129,9 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 	int i, ret;
 	struct platform_device *hisi_ion_dev = get_hisi_ion_platform_device();
 
+	pr_info("ION_DEBUG: Creating buffer - heap_id: %u, len: %lu, flags: 0x%lx\n", 
+        heap->id, len, flags);
+
 	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
 	if (!buffer)
 		return ERR_PTR(-ENOMEM);
@@ -191,8 +196,6 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 		}
 	}
 
-	buffer->dev = dev;
-	buffer->size = len;
 	INIT_LIST_HEAD(&buffer->vmas);
 	mutex_init(&buffer->lock);
 	/*
@@ -211,7 +214,7 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 	}
 
 #ifdef CONFIG_HISI_LB
-	if (flags * ION_FLAG_HISI_LB_MASK) {
+	if (flags & ION_FLAG_HISI_LB_MASK) {
 		buffer->plc_id = ION_FLAG_2_PLC_ID(flags);
 
 		/*
@@ -420,6 +423,16 @@ static void ion_handle_get(struct ion_handle *handle)
 	kref_get(&handle->ref);
 }
 
+/* Must hold the client lock */
+static struct ion_handle *ion_handle_get_check_overflow(
+					struct ion_handle *handle)
+{
+	if (atomic_read(&handle->ref.refcount) + 1 == 0)
+		return ERR_PTR(-EOVERFLOW);
+	ion_handle_get(handle);
+	return handle;
+}
+
 int ion_handle_put_nolock(struct ion_handle *handle)
 {
 	return kref_put(&handle->ref, ion_handle_destroy);
@@ -460,27 +473,18 @@ struct ion_handle *ion_handle_get_by_id_nolock(struct ion_client *client,
 {
 	struct ion_handle *handle;
 
+	pr_debug("ION_DEBUG: Getting handle by id - client: %s, id: %d, lock held: %d\n",
+         client->name, id, mutex_is_locked(&client->lock));
+		 
 	handle = idr_find(&client->idr, id);
 	if (handle)
-		ion_handle_get(handle);
+		return ion_handle_get_check_overflow(handle);
 
-	return handle ? handle : ERR_PTR(-EINVAL);
+	return ERR_PTR(-EINVAL);
 }
 
-struct ion_handle *ion_handle_get_by_id(struct ion_client *client,
-					       int id)
-{
-	struct ion_handle *handle;
-
-	mutex_lock(&client->lock);
-	handle = ion_handle_get_by_id_nolock(client, id);
-	mutex_unlock(&client->lock);
-
-	return handle;
-}
-
-static bool ion_handle_validate(struct ion_client *client,
-				struct ion_handle *handle)
+bool ion_handle_validate(struct ion_client *client,
+			 struct ion_handle *handle)
 {
 	WARN_ON(!mutex_is_locked(&client->lock));
 	return idr_find(&client->idr, handle->id) == handle;
@@ -520,14 +524,17 @@ static int ion_handle_add(struct ion_client *client, struct ion_handle *handle)
 }
 
 struct ion_handle *__ion_alloc(struct ion_client *client, size_t len,
-			     size_t align, unsigned int heap_id_mask,
-			     unsigned int flags, bool grab_handle)
+			       size_t align, unsigned int heap_id_mask,
+			       unsigned int flags, bool grab_handle)
 {
 	struct ion_handle *handle;
 	struct ion_device *dev = client->dev;
 	struct ion_buffer *buffer = NULL;
 	struct ion_heap *heap;
 	int ret;
+
+	pr_info("ION_DEBUG: Allocating - client: %s, len: %zu, heap_mask: 0x%x\n",
+        client->name, len, heap_id_mask);
 
 	pr_debug("%s: len %zu align %zu heap_id_mask %u flags %x\n", __func__,
 		 len, align, heap_id_mask, flags);
@@ -653,6 +660,9 @@ static void *ion_buffer_kmap_get(struct ion_buffer *buffer)
 	void *vaddr;
 
 	if (buffer->kmap_cnt) {
+		if (buffer->kmap_cnt == INT_MAX)
+			return ERR_PTR(-EOVERFLOW);
+
 		buffer->kmap_cnt++;
 		return buffer->vaddr;
 	}
@@ -673,6 +683,9 @@ static void *ion_handle_kmap_get(struct ion_handle *handle)
 	void *vaddr;
 
 	if (handle->kmap_cnt) {
+		if (handle->kmap_cnt == INT_MAX)
+			return ERR_PTR(-EOVERFLOW);
+
 		handle->kmap_cnt++;
 		return buffer->vaddr;
 	}
@@ -796,8 +809,9 @@ int ion_map_iommu(struct ion_client *client, struct ion_handle *handle,
 
 	/* map tile format should be same as last time */
 	if (format->is_tile) {
-		pr_err("tile don't support any more!\n");
-		return -EINVAL;
+		pr_warn_ratelimited("tile request from %s (pid %d) - ignoring is_tile flag, fallback to linear mapping. Please update userspace.\n",
+							current->comm, current->pid);
+		format->is_tile = 0;
 	}
 
 	/* lock client */
@@ -872,35 +886,42 @@ static void do_iommu_unmap(struct kref *kref)
 	kfree(map);
 }
 
-void ion_unmap_iommu(struct ion_client *client, struct ion_handle *handle)
+int ion_unmap_iommu(struct ion_client *client, struct ion_handle *handle)
 {
-	struct ion_iommu_map *iommu_map;
-	struct ion_buffer *buffer;
+    struct ion_iommu_map *iommu_map;
+    struct ion_buffer *buffer;
+    int ret = 0;
 
-	mutex_lock(&client->lock);
+    mutex_lock(&client->lock);
+    if (!ion_handle_validate(client, handle)) {
+        pr_err("%s: invalid handle passed to iommu unmap.\n", __func__);
+        ret = -EINVAL;
+        goto out;
+    }
 
-	/* check if the handle belongs to client. */
-	if (!ion_handle_validate(client, handle)) {
-		pr_err("%s: invalid handle passed to iommu unmap.\n", __func__);
-		mutex_unlock(&client->lock);
-		return;
-	}
+    buffer = handle->buffer;
+    mutex_lock(&buffer->lock);
+    iommu_map = buffer->iommu_map;
+    if (!iommu_map) {
+        /* Already unmapped, treat as success */
+        mutex_unlock(&buffer->lock);
+        ret = 0;
+        goto out;
+    }
 
-	buffer = handle->buffer;
+    if (buffer->dmap_cnt > 0) {
+        pr_warn("%s: buffer still has dma mappings (%d), cannot unmap iommu\n",
+                __func__, buffer->dmap_cnt);
+        ret = -EBUSY;
+        mutex_unlock(&buffer->lock);
+        goto out;
+    }
 
-	mutex_lock(&buffer->lock);
-
-	iommu_map = buffer->iommu_map;
-	if (!iommu_map) {
-		WARN(1, "This buffer have not been map iommu\n");
-		goto out;
-	}
-
-	kref_put(&iommu_map->ref, do_iommu_unmap);
-
+    kref_put(&iommu_map->ref, do_iommu_unmap);
+    mutex_unlock(&buffer->lock);
 out:
-	mutex_unlock(&buffer->lock);
-	mutex_unlock(&client->lock);
+    mutex_unlock(&client->lock);
+    return ret;
 }
 EXPORT_SYMBOL(ion_unmap_iommu);
 
@@ -1349,28 +1370,34 @@ static struct dma_buf_ops dma_buf_ops = {
 	.kunmap = ion_dma_buf_kunmap,
 };
 
-struct dma_buf *ion_share_dma_buf(struct ion_client *client,
-				  struct ion_handle *handle)
+static struct dma_buf *__ion_share_dma_buf(struct ion_client *client,
+					   struct ion_handle *handle,
+					   bool lock_client)
 {
 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
 	struct ion_buffer *buffer;
 	struct dma_buf *dmabuf;
 	bool valid_handle;
 
-	mutex_lock(&client->lock);
+	if (lock_client)
+		mutex_lock(&client->lock);
 	valid_handle = ion_handle_validate(client, handle);
 	if (!valid_handle) {
 		WARN(1, "%s: invalid handle passed to share.\n", __func__);
-		mutex_unlock(&client->lock);
+		if (lock_client)
+			mutex_unlock(&client->lock);
 		return ERR_PTR(-EINVAL);
 	}
 	buffer = handle->buffer;
 	ion_buffer_get(buffer);
+
 	mutex_lock(&buffer->lock);
 	if (buffer->iommu_map)
 		kref_get(&buffer->iommu_map->ref);
 	mutex_unlock(&buffer->lock);
-	mutex_unlock(&client->lock);
+
+	if (lock_client)
+		mutex_unlock(&client->lock);
 
 	exp_info.ops = &dma_buf_ops;
 	exp_info.size = buffer->size;
@@ -1386,18 +1413,23 @@ struct dma_buf *ion_share_dma_buf(struct ion_client *client,
 
 	return dmabuf;
 }
+
+struct dma_buf *ion_share_dma_buf(struct ion_client *client,
+				  struct ion_handle *handle)
+{
+	return __ion_share_dma_buf(client, handle, true);
+}
 EXPORT_SYMBOL(ion_share_dma_buf);
 
-int ion_share_dma_buf_fd(struct ion_client *client, struct ion_handle *handle)
+static int __ion_share_dma_buf_fd(struct ion_client *client,
+				  struct ion_handle *handle, bool lock_client)
 {
 	struct dma_buf *dmabuf;
 	int fd;
 
-	dmabuf = ion_share_dma_buf(client, handle);
-	if (IS_ERR(dmabuf)) {
-		pr_err("%s: ion share dma buf failed!\n", __func__);
+	dmabuf = __ion_share_dma_buf(client, handle, lock_client);
+	if (IS_ERR(dmabuf))
 		return PTR_ERR(dmabuf);
-	}
 
 	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (fd < 0) {
@@ -1407,7 +1439,18 @@ int ion_share_dma_buf_fd(struct ion_client *client, struct ion_handle *handle)
 
 	return fd;
 }
+
+int ion_share_dma_buf_fd(struct ion_client *client, struct ion_handle *handle)
+{
+	return __ion_share_dma_buf_fd(client, handle, true);
+}
 EXPORT_SYMBOL(ion_share_dma_buf_fd);
+
+int ion_share_dma_buf_fd_nolock(struct ion_client *client,
+				struct ion_handle *handle)
+{
+	return __ion_share_dma_buf_fd(client, handle, false);
+}
 
 struct ion_handle *ion_import_dma_buf(struct ion_client *client,
 				      struct dma_buf *dmabuf)
@@ -1429,7 +1472,7 @@ struct ion_handle *ion_import_dma_buf(struct ion_client *client,
 	/* if a handle exists for this buffer just take a reference to it */
 	handle = ion_handle_lookup(client, buffer);
 	if (!IS_ERR(handle)) {
-		ion_handle_get(handle);
+		handle = ion_handle_get_check_overflow(handle);
 		mutex_unlock(&client->lock);
 		goto end;
 	}
@@ -1868,6 +1911,9 @@ static const struct file_operations debug_memtrack_fops = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
+
+// 修改：移除 static 关键字，与头文件声明保持一致
+// Fixed: Remove static keyword to match header file declaration
 struct ion_device *ion_device_create(long (*custom_ioctl)
 				     (struct ion_client *client,
 				      unsigned int cmd,
@@ -1892,28 +1938,32 @@ struct ion_device *ion_device_create(long (*custom_ioctl)
 		return ERR_PTR(ret);
 	}
 
+	/* 修改：添加调试文件系统创建错误处理 */
+	/* Modified: Added debug filesystem creation error handling */
 	idev->debug_root = debugfs_create_dir("ion", NULL);
-	if (!idev->debug_root) {
-		pr_err("ion: failed to create debugfs root directory.\n");
+	if (IS_ERR_OR_NULL(idev->debug_root)) {
+		pr_warn("ion: failed to create debugfs root directory, continuing without debug support\n");
+		idev->debug_root = NULL;
 		goto debugfs_done;
 	}
+	
 	idev->heaps_debug_root = debugfs_create_dir("heaps", idev->debug_root);
-	if (!idev->heaps_debug_root) {
-		pr_err("ion: failed to create debugfs heaps directory.\n");
-		goto debugfs_done;
+	if (IS_ERR_OR_NULL(idev->heaps_debug_root)) {
+		pr_warn("ion: failed to create debugfs heaps directory\n");
+		idev->heaps_debug_root = NULL;
 	}
-	idev->clients_debug_root = debugfs_create_dir("clients",
-						idev->debug_root);
-	if (!idev->clients_debug_root)
-		pr_err("ion: failed to create debugfs clients directory.\n");
+	
+	idev->clients_debug_root = debugfs_create_dir("clients", idev->debug_root);
+	if (IS_ERR_OR_NULL(idev->clients_debug_root))
+		pr_warn("ion: failed to create debugfs clients directory\n");
 
-	entry = proc_create_data("memtrack", 0664,
-				 NULL, &debug_memtrack_fops, idev);
+	/* 修改：添加proc文件创建错误处理 */
+	/* Modify: Add proc file creation error handling */
+	entry = proc_create_data("memtrack", 0664, NULL, &debug_memtrack_fops, idev);
 	if (!entry)
-		pr_err("Failed to create heap debug memtrack\n");
+		pr_warn("Failed to create heap debug memtrack, continuing without it\n");
 
 debugfs_done:
-
 	idev->custom_ioctl = custom_ioctl;
 	idev->buffers = RB_ROOT;
 	mutex_init(&idev->buffer_lock);
@@ -1954,4 +2004,166 @@ int ion_secmem_get_phys(struct ion_client *client, struct ion_handle *handle,
 
 	return ret;
 }
-#include "hisi/hisi_ion_dump.c"
+
+/* "hisi/hisi_ion_dump.c" */
+
+#include <linux/fdtable.h>
+#include <linux/sched.h>
+/**
+ * This C file is included by ion.c, so it is the extension of ion.c
+ * in fact. Function hisi_ion_total is  called at lowmemory case.
+ * Function hisi_ion_memory_info is called at mapping iommu failed.
+ */
+static size_t ion_client_total(struct ion_client *client)
+{
+	size_t size = 0;
+	struct rb_node *n;
+
+	mutex_lock(&client->lock);
+	for (n = rb_first(&client->handles); n; n = rb_next(n)) {
+		struct ion_handle *handle = rb_entry(n,
+				struct ion_handle, node);
+		if (!handle->import &&
+		    (handle->buffer->heap->type != ION_HEAP_TYPE_CARVEOUT))
+			size += handle->buffer->size;
+	}
+	mutex_unlock(&client->lock);
+	return size;
+}
+
+unsigned long hisi_ion_total(void)
+{
+#ifdef CONFIG_HISI_SPECIAL_SCENE_POOL
+	return (unsigned long)atomic_long_read(&ion_total_size) + /* [false alarm] */
+		ion_scene_pool_total_size();
+#else
+	return (unsigned long)atomic_long_read(&ion_total_size);
+#endif
+}
+
+/* this func must be in ion.c */
+static inline struct ion_buffer *get_ion_buf(struct dma_buf *dbuf)
+{
+	if (dbuf->owner != THIS_MODULE)
+		return NULL;
+	return dbuf->priv;
+}
+
+int hisi_ion_proecss_info(void)
+{
+	int fd;
+	struct task_struct *tsk;
+	struct files_struct *files;
+
+	rcu_read_lock();
+	for_each_process(tsk) {
+		if (tsk->flags & PF_KTHREAD)
+			continue;
+
+		get_task_struct(tsk);
+
+		files = get_files_struct(tsk);
+		if (!files) {
+			put_task_struct(tsk);
+			continue;
+		}
+
+		for (fd = 0; fd < files_fdtable(files)->max_fds; fd++) {/*lint !e1058*/
+			struct dma_buf *dbuf;
+			struct ion_buffer *ibuf;
+			struct file *f = fcheck_files(files, fd);
+			if (!f)
+				continue;
+
+			if (!get_file_rcu(f))
+				continue;
+
+			if (!is_dma_buf_file(f)) {
+				fput(f);
+				continue;
+			}
+
+			dbuf = file_to_dma_buf(f);
+			if (!dbuf) {
+				fput(f);
+				continue;
+			}
+
+			ibuf = get_ion_buf(dbuf);
+			if (!ibuf) {
+				fput(f);
+				continue;
+			}
+
+			pr_err("Task name:%s PID[%d] fd[%d] sz[%lu] magic[%llu]\n",
+				tsk->comm, tsk->pid, fd, dbuf->size, ibuf->magic);
+
+			fput(f);
+		}
+		put_files_struct(files);
+		put_task_struct(tsk);
+	}
+	rcu_read_unlock();
+
+	return 0;
+}
+
+
+int hisi_ion_memory_info(bool verbose)
+{
+	struct rb_node *n;
+	struct ion_device *dev = get_ion_device();
+#ifdef CONFIG_HISI_SPECIAL_SCENE_POOL
+	unsigned long scenepool_size;
+#endif
+
+	if (!dev)
+		return -1;
+#ifdef CONFIG_HISI_SPECIAL_SCENE_POOL
+	scenepool_size = ion_scene_pool_total_size();
+	pr_info("ion total size:%ld, scenepool size:%ld\n",
+		atomic_long_read(&ion_total_size) + scenepool_size,
+		scenepool_size);
+#else
+	pr_info("ion total size:%ld\n", atomic_long_read(&ion_total_size));
+#endif
+	if (!verbose)
+		return 0;
+
+	down_read(&dev->client_lock);
+	for (n = rb_first(&dev->clients); n; n = rb_next(n)) {
+		struct ion_client *client = rb_entry(n,
+				struct ion_client, node);
+		size_t size = ion_client_total(client);
+
+		if (!size)
+			continue;
+		if (client->task) {
+			char task_comm[TASK_COMM_LEN];
+
+			get_task_comm(task_comm, client->task);
+			pr_info("%16.s %16u %16zu\n",
+				task_comm, client->pid, size);
+		} else {
+			pr_info("%16.s %16u %16zu\n",
+				client->name, client->pid, size);
+		}
+	}
+	up_read(&dev->client_lock);
+	pr_info("orphaned allocations (info is from last known client):\n");
+	mutex_lock(&dev->buffer_lock);
+	for (n = rb_first(&dev->buffers); n; n = rb_next(n)) {
+		struct ion_buffer *buffer = rb_entry(n, struct ion_buffer,
+				node);
+
+		if (!buffer->handle_count &&
+			(buffer->heap->type != ION_HEAP_TYPE_CARVEOUT))
+			pr_info("%16.s %16u %16zu\n", buffer->task_comm,
+				buffer->pid, buffer->size);
+	}
+	mutex_unlock(&dev->buffer_lock);
+
+	hisi_ion_proecss_info();
+
+	return 0;
+}

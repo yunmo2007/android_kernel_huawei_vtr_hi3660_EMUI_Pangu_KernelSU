@@ -33,6 +33,7 @@
 #include <linux/bitops.h>
 #include <linux/hisi/rdr_hisi_ap_hook.h>
 #include <linux/hisi/page_tracker.h>
+#include <linux/overflow.h>
 
 #include <asm/uaccess.h>
 #include <asm/tlbflush.h>
@@ -393,13 +394,17 @@ static struct vmap_area *alloc_vmap_area(unsigned long size,
 retry:
 	spin_lock(&vmap_area_lock);
 	/*
-	 * Invalidate cache if we have more permissive parameters.
-	 * cached_hole_size notes the largest hole noticed _below_
-	 * the vmap_area cached in free_vmap_cache: if size fits
-	 * into that hole, we want to scan from vstart to reuse
-	 * the hole instead of allocating above free_vmap_cache.
-	 * Note that __free_vmap_area may update free_vmap_cache
-	 * without updating cached_hole_size or cached_align.
+	 * If the cache is invalid or we have more permissive parameters,
+	 * reset it. cached_hole_size is the largest hole below free_vmap_cache,
+	 * if size fits into it, we should scan from vstart to reuse it.
+	 * Also record the current vstart and align to avoid incorrect cache.
+ 	 */
+	/*
+	 * The following variables are used to cache the free vmap area.
+	 * The cache is invalid when free_vmap_cache is NULL, or when the
+	 * parameters (size, vstart, align) are more permissive than the
+	 * cached ones. In that case we need to reset the cache and start
+	 * from scratch.
 	 */
 	if (!free_vmap_cache ||
 			size < cached_hole_size ||
@@ -407,11 +412,10 @@ retry:
 			align < cached_align) {
 nocache:
 		cached_hole_size = 0;
+		cached_vstart = vstart;
+		cached_align = align;
 		free_vmap_cache = NULL;
 	}
-	/* record if we encounter less permissive parameters */
-	cached_vstart = vstart;
-	cached_align = align;
 
 	/* find starting point for our search */
 	if (free_vmap_cache) {
@@ -461,7 +465,11 @@ nocache:
 	}
 
 found:
-	if (addr + size > vend)
+	/*
+	 * Check also calculated address against the vstart,
+	 * because it can be 0 because of big align request.
+	 */
+	if (addr + size > vend || addr < vstart)
 		goto overflow;
 
 	va->va_start = addr;
@@ -523,13 +531,16 @@ static void __free_vmap_area(struct vmap_area *va)
 		} else {
 			struct vmap_area *cache;
 			cache = rb_entry(free_vmap_cache, struct vmap_area, rb_node);
-			if (va->va_start <= cache->va_start) {
+			if (va->va_start <= cache->va_start) 
 				free_vmap_cache = rb_prev(&va->rb_node);
-				/*
-				 * We don't try to update cached_hole_size or
-				 * cached_align, but it won't go very wrong.
-				 */
-			}
+			/*
+			 * We don't try to update cached_hole_size or cached_align,
+			 * but it won't go very wrong. However, to avoid stale
+			 * cache, we clear the cache after freeing this area.
+			 */
+			cached_hole_size = 0;
+			cached_vstart = 0;
+			cached_align = 0;
 		}
 	}
 	rb_erase(&va->rb_node, &vmap_area_root);
@@ -538,7 +549,7 @@ static void __free_vmap_area(struct vmap_area *va)
 
 	/*
 	 * Track the highest possible candidate for pcpu area
-	 * allocation.  Areas outside of vmalloc area can be returned
+	 * allocation. Areas outside of vmalloc area can be returned
 	 * here too, consider only end addresses which fall inside
 	 * vmalloc area proper.
 	 */
@@ -1175,6 +1186,7 @@ void *vm_map_ram(struct page **pages, unsigned int count, int node, pgprot_t pro
 		vm_unmap_ram(mem, count);
 		return NULL;
 	}
+
 	return mem;
 }
 EXPORT_SYMBOL(vm_map_ram);
@@ -1501,7 +1513,7 @@ static void __vunmap(const void *addr, int deallocate_pages)
 			addr))
 		return;
 
-	area = find_vmap_area((unsigned long)addr)->vm;
+	area = find_vm_area(addr);
 	if (unlikely(!area)) {
 		WARN(1, KERN_ERR "Trying to vfree() nonexistent vm area (%p)\n",
 				addr);
@@ -1662,6 +1674,14 @@ static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
 			area->nr_pages = i;
 			goto fail;
 		}
+
+		/* KMEMLEAK修复：调试模式下清零页面内容 */
+		/* KMEMLEAK fix: Clearing page content in debug mode */
+#ifdef CONFIG_DEBUG_KMEMLEAK
+		if (!(gfp_mask & __GFP_ZERO))
+			clear_highpage(page);
+#endif
+
 		area->pages[i] = page;
 		page_tracker_set_type(page, TRACK_VMALLOC, 0);
 		if (gfpflags_allow_blocking(gfp_mask))
@@ -1717,6 +1737,12 @@ void *__vmalloc_node_range(unsigned long size, unsigned long align,
 	addr = __vmalloc_area_node(area, gfp_mask, prot, node);
 	if (!addr)
 		return NULL;
+
+	/*
+	 * First make sure the mappings are removed from all page-tables
+	 * before they are freed.
+	 */
+	vmalloc_sync_unmappings();
 
 	/*
 	 * In this function, newly allocated vm_struct has VM_UNINITIALIZED
@@ -2181,6 +2207,7 @@ finished:
  *	@vma:		vma to cover
  *	@uaddr:		target user address to start at
  *	@kaddr:		virtual address of vmalloc kernel memory
+ *	@pgoff:		offset from @kaddr to start at
  *	@size:		size of map area
  *
  *	Returns:	0 for success, -Exxx on failure
@@ -2193,9 +2220,15 @@ finished:
  *	Similar to remap_pfn_range() (see mm/memory.c)
  */
 int remap_vmalloc_range_partial(struct vm_area_struct *vma, unsigned long uaddr,
-				void *kaddr, unsigned long size)
+				void *kaddr, unsigned long pgoff,
+				unsigned long size)
 {
 	struct vm_struct *area;
+	unsigned long off;
+	unsigned long end_index;
+
+	if (check_shl_overflow(pgoff, PAGE_SHIFT, &off))
+		return -EINVAL;
 
 	size = PAGE_ALIGN(size);
 
@@ -2209,8 +2242,10 @@ int remap_vmalloc_range_partial(struct vm_area_struct *vma, unsigned long uaddr,
 	if (!(area->flags & VM_USERMAP))
 		return -EINVAL;
 
-	if (kaddr + size > area->addr + area->size)
+	if (check_add_overflow(size, off, &end_index) ||
+	    end_index > get_vm_area_size(area))
 		return -EINVAL;
+	kaddr += off;
 
 	do {
 		struct page *page = vmalloc_to_page(kaddr);
@@ -2249,19 +2284,25 @@ int remap_vmalloc_range(struct vm_area_struct *vma, void *addr,
 						unsigned long pgoff)
 {
 	return remap_vmalloc_range_partial(vma, vma->vm_start,
-					   addr + (pgoff << PAGE_SHIFT),
+					   addr, pgoff,
 					   vma->vm_end - vma->vm_start);
 }
 EXPORT_SYMBOL(remap_vmalloc_range);
 
 /*
- * Implement a stub for vmalloc_sync_all() if the architecture chose not to
- * have one.
+ * Implement stubs for vmalloc_sync_[un]mappings () if the architecture chose
+ * not to have one.
+ *
+ * The purpose of this function is to make sure the vmalloc area
+ * mappings are identical in all page-tables in the system.
  */
-void __weak vmalloc_sync_all(void)
+void __weak vmalloc_sync_mappings(void)
 {
 }
 
+void __weak vmalloc_sync_unmappings(void)
+{
+}
 
 static int f(pte_t *pte, pgtable_t table, unsigned long addr, void *data)
 {

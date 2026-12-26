@@ -202,10 +202,10 @@ int ovl_xattr_set(struct dentry *dentry, const char *name, const void *value,
 
 	old_cred = ovl_override_creds(dentry->d_sb);
 	if (value)
-		err = vfs_setxattr(NULL, realpath.dentry, name, value, size, flags);
+		err = vfs_setxattr(realpath.dentry, name, value, size, flags);
 	else {
 		WARN_ON(flags != XATTR_REPLACE);
-		err = vfs_removexattr(NULL, realpath.dentry, name);
+		err = vfs_removexattr(realpath.dentry, name);
 	}
 	ovl_revert_creds(old_cred);
 
@@ -235,7 +235,8 @@ static bool ovl_can_list(const char *s)
 		return true;
 
 	/* Never list trusted.overlay, list other trusted for superuser only */
-	return !ovl_is_private_xattr(s) && capable(CAP_SYS_ADMIN);
+	return !ovl_is_private_xattr(s) &&
+	       ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN);
 }
 
 ssize_t ovl_listxattr(struct dentry *dentry, char *list, size_t size)

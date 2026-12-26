@@ -132,6 +132,7 @@ extern void dw_mci_timeout_timer(unsigned long data);
 extern void dw_mci_work_routine_card(struct work_struct *work);
 extern bool mci_wait_reset(struct device *dev, struct dw_mci *host);
 static int mci_send_cmd(struct dw_mci_slot *slot, u32 cmd, u32 arg);
+extern u32 dw_mci_prep_stop_abort(struct dw_mci *host, struct mmc_command *cmd);
 
 
 static bool dw_mci_ctrl_reset(struct dw_mci *host, u32 reset)
@@ -620,11 +621,6 @@ static void dw_mci_translate_sglist(struct dw_mci *host, struct mmc_data *data,
 				desc->des1 = 0;
 			}
 
-			/*优化修改，防止内存不初始化*/
-			if(desc->des0 & IDMAC_DES0_CH) {
-				desc->des1 = 0;
-			}
-
 			/* Buffer length */
 			IDMAC_SET_BUFFER1_SIZE(desc, length);
 
@@ -667,11 +663,6 @@ static void dw_mci_translate_sglist(struct dw_mci *host, struct mmc_data *data,
 				/*优化修改，防止内存不初始化*/
 				if(desc->des0 & IDMAC_DES0_CH) {
 				        desc->des2 = 0;
-				}
-
-				/*优化修改，防止内存不初始化*/
-				if(desc->des0 & IDMAC_DES0_CH) {
-					desc->des2 = 0;
 				}
 
 				/* Buffer length */
@@ -938,6 +929,7 @@ static int dw_mci_edmac_start_dma(struct dw_mci *host,
 	int ret = 0;
 
 	/* Set external dma config: burst size, burst width */
+	memset(&cfg, 0, sizeof(cfg));
 	cfg.dst_addr = host->phy_regs + fifo_offset;
 	cfg.src_addr = cfg.dst_addr;
 	cfg.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
@@ -1157,8 +1149,8 @@ static void dw_mci_ctrl_thld(struct dw_mci *host, struct mmc_data *data)
 	 * It's used when HS400 mode is enabled.
 	 */
 	if (data->flags & MMC_DATA_WRITE &&
-		!(host->timing != MMC_TIMING_MMC_HS400))
-		return;
+		host->timing != MMC_TIMING_MMC_HS400)
+		goto disable;
 
 	if (data->flags & MMC_DATA_WRITE)
 		enable = SDMMC_CARD_WR_THR_EN;
@@ -1168,6 +1160,11 @@ static void dw_mci_ctrl_thld(struct dw_mci *host, struct mmc_data *data)
 
 	if (host->cur_slot->mmc->ios.timing != MMC_TIMING_MMC_HS200 &&
 	    host->cur_slot->mmc->ios.timing != MMC_TIMING_UHS_SDR104)
+		goto disable;
+		
+	if (host->timing != MMC_TIMING_MMC_HS200 &&
+	    host->timing != MMC_TIMING_UHS_SDR104 &&
+	    host->timing != MMC_TIMING_MMC_HS400)
 		goto disable;
 
 	blksz_depth = blksz / (1 << host->data_shift);/*lint !e573*/
@@ -1305,8 +1302,18 @@ static void dw_mci_setup_bus(struct dw_mci_slot *slot, bool force_clkinit)
 	u32 retry_times = 1;
 	u32 i = 0;
 	u32 id = (u32)(slot->id);
+	u32 sdmmc_cmd_bits = 0;
 
-	if (slot->clock != host->current_speed || force_clkinit) {
+	/* We must continue to set bit 28 in CMD until the change is complete */
+	if (host->state == STATE_WAITING_CMD11_DONE)
+		sdmmc_cmd_bits |= SDMMC_CMD_VOLT_SWITCH;
+
+	slot->mmc->actual_clock = 0;
+
+	if (!slot->clock) {
+		mci_writel(host, CLKENA, 0);
+		mci_send_cmd(slot, sdmmc_cmd_bits, 0);
+	} else if (slot->clock != host->current_speed || force_clkinit) {
 		div = host->bus_hz / slot->clock;
 		if (host->bus_hz % slot->clock && host->bus_hz > slot->clock)
 			/*
@@ -1356,7 +1363,10 @@ retry:
 		if (ret && retry_times)
 			goto reset;
 
+		/* keep the last clock value that was requested from core */
 		host->current_speed = slot->clock;
+		slot->mmc->actual_clock = div ? ((host->bus_hz / div) >> 1) :
+					  host->bus_hz;
 reset:
 		if (ret && retry_times) {
 			udelay(100);
@@ -1453,12 +1463,27 @@ static void __dw_mci_start_request(struct dw_mci *host,
 
 	dw_mci_start_command(host, cmd, cmdflags);
 
-	if (mrq->stop)
-		host->stop_cmdr = dw_mci_prepare_command(slot->mmc, mrq->stop);
-	else {
-		if (data)
-			host->stop_cmdr = dw_mci_prep_stop(host, cmd);
+	if (cmd->opcode == SD_SWITCH_VOLTAGE) {
+		unsigned long irqflags;
+
+		/*
+		 * Databook says to fail after 2ms w/ no response, but evidence
+		 * shows that sometimes the cmd11 interrupt takes over 130ms.
+		 * We'll set to 500ms, plus an extra jiffy just in case jiffies
+		 * is just about to roll over.
+		 *
+		 * We do this whole thing under spinlock and only if the
+		 * command hasn't already completed (indicating the the irq
+		 * already ran so we don't want the timeout).
+		 */
+		spin_lock_irqsave(&host->irq_lock, irqflags);
+		if (!test_bit(EVENT_CMD_COMPLETE, &host->pending_events))
+			mod_timer(&host->cmd11_timer,
+				jiffies + msecs_to_jiffies(500) + 1);
+		spin_unlock_irqrestore(&host->irq_lock, irqflags);
 	}
+
+	host->stop_cmdr = dw_mci_prep_stop_abort(host, cmd);
 }
 
 static void dw_mci_start_request(struct dw_mci *host,
@@ -1828,9 +1853,7 @@ static const struct mmc_host_ops dw_mci_ops = {
 	.execute_tuning		= dw_mci_execute_tuning,
 	.slowdown_clk		= dw_mci_slowdown_clk,
 	.card_busy		= dw_mci_card_busy,
-	.enable_sdio_irq	= dw_mci_enable_sdio_irq,
 	.start_signal_voltage_switch = dw_mci_start_signal_voltage_switch,
-	.execute_tuning		 = dw_mci_execute_tuning,
 #ifdef CONFIG_SD_SDIO_CRC_RETUNING
 	.need_retuning                       = dw_mci_need_retuning,
 #endif
@@ -2119,9 +2142,21 @@ static void dw_mci_set_peri_08v(struct dw_mci *host)
 }
 #endif
 
+void dw_mci_reset(struct dw_mci *host)
+{
+    dw_mci_ctrl_reset(host, SDMMC_CTRL_RESET | SDMMC_CTRL_FIFO_RESET | SDMMC_CTRL_DMA_RESET);
+}
+
+static void send_stop_abort(struct dw_mci *host, struct mmc_data *data)
+{
+    struct mmc_command *stop = data->stop ? data->stop : &host->stop_abort;
+    dw_mci_start_command(host, stop, host->stop_cmdr);
+}
+
 static void dw_mci_tasklet_func(unsigned long priv)
 {
 	struct dw_mci *host = (struct dw_mci *)priv;
+	struct mmc_request *mrq = host->mrq;
 	struct mmc_data	*data;
 	struct mmc_command *cmd;
 	enum dw_mci_state state;
@@ -2169,19 +2204,46 @@ static void dw_mci_tasklet_func(unsigned long priv)
 				goto unlock;
 			}
 
-			if (data && cmd->error &&
-					cmd != data->stop) {
-				if (host->mrq->data->stop)
-					send_stop_cmd(host, host->mrq->data);
-				else {
-					dw_mci_start_command(host, &host->stop,
-							host->stop_cmdr);
-					host->stop_snd = true;
+			if (cmd->error) {
+				int err = cmd->error;
+				struct mmc_data *cmd_data = cmd->data;
+				
+				/*
+				 * During UHS tuning sequence, sending the stop
+				 * command after the response CRC error would
+				 * throw the system into a confused state
+				 * causing all future tuning phases to report
+				 * failure.
+				 *
+				 * In such case controller will move into a data
+				 * transfer state after a response error or
+				 * response CRC error. Let's let that finish
+				 * before trying to send a stop, so we'll go to
+				 * STATE_SENDING_DATA.
+				 *
+				 * Although letting the data transfer take place
+				 * will waste a bit of time (we already know
+				 * the command was bad), it can't cause any
+				 * errors since it's possible it would have
+				 * taken place anyway if this tasklet got
+				 * delayed. Allowing the transfer to take place
+				 * avoids races and keeps things simple.
+				 */
+				if (err != -ETIMEDOUT &&
+				    host->dir_status == DW_MCI_RECV_STATUS) {
+					state = STATE_SENDING_DATA;
+					continue;
 				}
-				/* To avoid fifo full condition */
-				dw_mci_fifo_reset(host->dev, host);
-				state = STATE_SENDING_STOP;
-				break;
+
+				if (cmd_data && cmd != cmd_data->stop) {
+					send_stop_abort(host, data);
+					dw_mci_stop_dma(host);
+					state = STATE_SENDING_STOP;
+					break;
+				}
+
+				dw_mci_request_end(host, host->mrq);
+				goto unlock;
 			}
 
 			if (!host->mrq->data || cmd->error) {
@@ -2193,11 +2255,48 @@ static void dw_mci_tasklet_func(unsigned long priv)
 			/* fall through */
 
 		case STATE_SENDING_DATA:
-			ret = pro_state_send_data(host, data, state);
-			if (1 == ret)
+			/*
+			 * We could get a data error and never a transfer
+			 * complete so we'd better check for it here.
+			 *
+			 * Note that we don't really care if we also got a
+			 * transfer complete; stopping the DMA and sending an
+			 * abort won't hurt.
+			 */
+			if (test_and_clear_bit(EVENT_DATA_ERROR,
+					       &host->pending_events)) {
+				if (!(host->data_status & (SDMMC_INT_DRTO |
+							   SDMMC_INT_EBE)))
+					send_stop_abort(host, data);
+				dw_mci_stop_dma(host);
+				state = STATE_DATA_ERROR;
 				break;
+			}
 
 			set_bit(EVENT_XFER_COMPLETE, &host->completed_events);
+
+			/*
+			 * Handle an EVENT_DATA_ERROR that might have shown up
+			 * before the transfer completed.  This might not have
+			 * been caught by the check above because the interrupt
+			 * could have gone off between the previous check and
+			 * the check for transfer complete.
+			 *
+			 * Technically this ought not be needed assuming we
+			 * get a DATA_COMPLETE eventually (we'll notice the
+			 * error and end the request), but it shouldn't hurt.
+			 *
+			 * This has the advantage of sending the stop command.
+			 */
+			if (test_and_clear_bit(EVENT_DATA_ERROR,
+					       &host->pending_events)) {
+				if (!(host->data_status & (SDMMC_INT_DRTO |
+							   SDMMC_INT_EBE)))
+					send_stop_abort(host, data);
+				dw_mci_stop_dma(host);
+				state = STATE_DATA_ERROR;
+				break;
+			}
 			prev_state = state = STATE_DATA_BUSY;
 			/* fall through */
 
@@ -2315,10 +2414,21 @@ static void dw_mci_tasklet_func(unsigned long priv)
 			/* fall through */
 
 		case STATE_SENDING_STOP:
-			ret = pro_state_send_stop(host);
-			if (1 == ret)
+			if (!test_and_clear_bit(EVENT_CMD_COMPLETE, &host->pending_events))
 				break;
 
+			if (mrq->cmd->error && mrq->data)
+				dw_mci_reset(host);
+
+			host->cmd = NULL;
+			host->data = NULL;
+
+			if (!mrq->sbc && mrq->stop)
+				dw_mci_command_complete(host, mrq->stop);
+			else
+				host->cmd_status = 0;
+
+			dw_mci_request_end(host, mrq);
 			goto unlock;
 
 		case STATE_DATA_ERROR:
@@ -2337,7 +2447,6 @@ static void dw_mci_tasklet_func(unsigned long priv)
 	host->state = state;
 unlock:
 	spin_unlock(&host->lock);
-
 }
 /*lint -restore*/
 /* push final bytes to part_buf, only use during push */
@@ -3581,6 +3690,7 @@ int dw_mci_probe(struct dw_mci *host)
                             dw_mci_dto_timer, (unsigned long)host);
 
 	spin_lock_init(&host->lock);
+	spin_lock_init(&host->irq_lock);
 	INIT_LIST_HEAD(&host->queue);
 
 	/*
@@ -3901,6 +4011,21 @@ int sd_need_retry(struct mmc_card *card, int retry)
 			return 1;
 	}
 	return 0;
+}
+
+void dw_mci_cmd11_timer(unsigned long data)
+{
+    struct dw_mci *host = (struct dw_mci *)data;
+    unsigned long irqflags;
+
+    spin_lock_irqsave(&host->irq_lock, irqflags);
+    if (!test_bit(EVENT_CMD_COMPLETE, &host->pending_events)) {
+        dev_err(host->dev, "CMD11 timeout\n");
+        host->cmd_status = SDMMC_INT_RTO;
+        set_bit(EVENT_CMD_COMPLETE, &host->pending_events);
+        tasklet_schedule(&host->tasklet);
+    }
+    spin_unlock_irqrestore(&host->irq_lock, irqflags);
 }
 
 module_init(dw_mci_init);

@@ -168,6 +168,14 @@ int usb_assign_descriptors(struct usb_function *f,
 {
 	struct usb_gadget *g = f->config->cdev->gadget;
 
+	/* If no SSP descriptors are provided, fall back to SS descriptors
+	 * to avoid NULL pointer dereference when a 5Gbps capable gadget
+	 * is used with a 10Gbps capable configuration (device port +
+	 * cable + host port).
+	 */
+	if (!ssp)
+		ssp = ss;
+
 	if (fs) {
 		f->fs_descriptors = usb_copy_descriptors(fs);
 		if (!f->fs_descriptors)
@@ -198,12 +206,12 @@ EXPORT_SYMBOL_GPL(usb_assign_descriptors);
 void usb_free_all_descriptors(struct usb_function *f)
 {
 	usb_free_descriptors(f->fs_descriptors);
-	usb_free_descriptors(f->hs_descriptors);
-	usb_free_descriptors(f->ss_descriptors);
-	usb_free_descriptors(f->ssp_descriptors);
 	f->fs_descriptors = NULL;
+	usb_free_descriptors(f->hs_descriptors);
 	f->hs_descriptors = NULL;
+	usb_free_descriptors(f->ss_descriptors);
 	f->ss_descriptors = NULL;
+	usb_free_descriptors(f->ssp_descriptors);
 	f->ssp_descriptors = NULL;
 }
 EXPORT_SYMBOL_GPL(usb_free_all_descriptors);

@@ -23,6 +23,7 @@
 #include <linux/export.h>
 #include <linux/hid.h>
 #include <linux/module.h>
+#include <linux/mm.h>
 #include <linux/uio.h>
 #include <asm/unaligned.h>
 
@@ -218,11 +219,11 @@ struct ffs_io_data {
 	char *buf;
 
 	struct mm_struct *mm;
+	struct usb_request *req;
+	int req_status;
 	struct work_struct work;
 
 	struct usb_ep *ep;
-	struct usb_request *req;
-	int req_status;
 
 	struct ffs_data *ffs;
 };
@@ -616,7 +617,7 @@ static int ffs_ep0_open(struct inode *inode, struct file *file)
 	file->private_data = ffs;
 	ffs_data_opened(ffs);
 
-	return 0;
+	return stream_open(inode, file);
 }
 
 static int ffs_ep0_release(struct inode *inode, struct file *file)
@@ -762,22 +763,52 @@ static void ffs_user_copy_worker(struct work_struct *work)
 {
 	struct ffs_io_data *io_data = container_of(work, struct ffs_io_data,
 						   work);
+	struct kiocb *kiocb = READ_ONCE(io_data->kiocb);
+	struct mm_struct *mm = io_data->mm;
 	int ret = io_data->req_status;
-	bool kiocb_has_eventfd = io_data->kiocb->ki_flags & IOCB_EVENTFD;
+
+	/* If the request was cancelled, kiocb is NULL, just clean up */
+	if (unlikely(!kiocb)) {
+		if (io_data->read)
+			kfree(io_data->to_free);
+		kfree(io_data->buf);
+		kfree(io_data);
+		return;
+	}
+
+	/* Check if mm is still valid */
+	if (mm && !mmget_not_zero(mm)) {
+		/*
+		 * Process has exited, mm is invalid. No one is waiting for
+		 * this completion, so just clean up and return without calling
+		 * ki_complete.
+		 */
+		if (io_data->read)
+			kfree(io_data->to_free);
+		kfree(io_data->buf);
+		kfree(io_data);
+		return;
+	}
 
 	if (io_data->read && ret > 0) {
 		mm_segment_t oldfs = get_fs();
 
 		set_fs(USER_DS);
-		use_mm(io_data->mm);
+		use_mm(mm);
 		ret = ffs_copy_to_iter(io_data->buf, ret, &io_data->data);
-		unuse_mm(io_data->mm);
+		unuse_mm(mm);
 		set_fs(oldfs);
 	}
 
-	io_data->kiocb->ki_complete(io_data->kiocb, ret, ret);
+	/* Release mm reference */
+	if (mm)
+		mmput(mm);
 
-	if (io_data->ffs->ffs_eventfd && !kiocb_has_eventfd)
+complete:
+	if (kiocb)
+		kiocb->ki_complete(kiocb, ret, ret);
+
+	if (io_data->ffs->ffs_eventfd && !(kiocb->ki_flags & IOCB_EVENTFD))
 		eventfd_signal(io_data->ffs->ffs_eventfd, 1);
 
 	if (io_data->read)
@@ -1017,15 +1048,9 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 			 * status. usb_ep_dequeue API should guarantee no race
 			 * condition with req->complete callback.
 			 */
-			spin_lock_irq(&epfile->ffs->eps_lock);
-			if (epfile->ep != ep) {
-				ret = -ESHUTDOWN;
-				goto error_lock;
-			} else {
-				usb_ep_dequeue(ep->ep, req);
-				interrupted = ep->status < 0;
-			}
-			spin_unlock_irq(&epfile->ffs->eps_lock);			
+			usb_ep_dequeue(ep->ep, req);
+			wait_for_completion(&done);
+			interrupted = ep->status < 0;
 		}
 
 		spin_lock_irq(&epfile->ffs->eps_lock);
@@ -1061,6 +1086,7 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 
 		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
 		if (unlikely(ret)) {
+			io_data->req = NULL;
 			usb_ep_free_request(ep->ep, req);
 			goto error_lock;
 		}
@@ -1095,25 +1121,30 @@ ffs_epfile_open(struct inode *inode, struct file *file)
 	file->private_data = epfile;
 	ffs_data_opened(epfile->ffs);
 
-	return 0;
+	return stream_open(inode, file);
 }
 
 static int ffs_aio_cancel(struct kiocb *kiocb)
 {
 	struct ffs_io_data *io_data = kiocb->private;
 	struct ffs_epfile *epfile = kiocb->ki_filp->private_data;
+	unsigned long flags;
 	int value;
 
 	ENTER();
 
-	spin_lock_irq(&epfile->ffs->eps_lock);
+ 	spin_lock_irqsave(&epfile->ffs->eps_lock, flags);
 
-	if (likely(io_data && io_data->ep && io_data->req))
-		value = usb_ep_dequeue(io_data->ep, io_data->req);
-	else
-		value = -EINVAL;
+ 	if (likely(io_data && io_data->ep && io_data->req)) {
+ 		value = usb_ep_dequeue(io_data->ep, io_data->req);
+		if (value == 0) {
+			/* Mark kiocb as cancelled so the completion worker skips it */
+			WRITE_ONCE(io_data->kiocb, NULL);
+		}
+	} else
+ 		value = -EINVAL;
 
-	spin_unlock_irq(&epfile->ffs->eps_lock);
+	spin_unlock_irqrestore(&epfile->ffs->eps_lock, flags);
 
 	return value;
 }
@@ -1126,11 +1157,12 @@ static ssize_t ffs_epfile_write_iter(struct kiocb *kiocb, struct iov_iter *from)
 	ENTER();
 
 	if (!is_sync_kiocb(kiocb)) {
-		p = kmalloc(sizeof(io_data), GFP_KERNEL);
+		p = kzalloc(sizeof(io_data), GFP_KERNEL);
 		if (unlikely(!p))
 			return -ENOMEM;
 		p->aio = true;
 	} else {
+		memset(p, 0, sizeof(*p));
 		p->aio = false;
 	}
 
@@ -1138,6 +1170,7 @@ static ssize_t ffs_epfile_write_iter(struct kiocb *kiocb, struct iov_iter *from)
 	p->kiocb = kiocb;
 	p->data = *from;
 	p->mm = current->mm;
+	atomic_inc(&p->mm->mm_users);
 
 	kiocb->private = p;
 
@@ -1147,10 +1180,16 @@ static ssize_t ffs_epfile_write_iter(struct kiocb *kiocb, struct iov_iter *from)
 	res = ffs_epfile_io(kiocb->ki_filp, p);
 	if (res == -EIOCBQUEUED)
 		return res;
-	if (p->aio)
+	if (p->aio) {
+		if (p->mm)
+			mmput(p->mm);
 		kfree(p);
-	else
+	} else {
 		*from = p->data;
+		if (p->mm)
+			mmput(p->mm);
+	}
+
 	return res;
 }
 
@@ -1162,19 +1201,25 @@ static ssize_t ffs_epfile_read_iter(struct kiocb *kiocb, struct iov_iter *to)
 	ENTER();
 
 	if (!is_sync_kiocb(kiocb)) {
-		p = kmalloc(sizeof(io_data), GFP_KERNEL);
+		p = kzalloc(sizeof(io_data), GFP_KERNEL);
 		if (unlikely(!p))
 			return -ENOMEM;
 		p->aio = true;
 	} else {
+		memset(p, 0, sizeof(*p));
 		p->aio = false;
 	}
 
 	p->read = true;
 	p->kiocb = kiocb;
+	p->mm = current->mm;
+	if (p->mm)
+		atomic_inc(&p->mm->mm_users);
 	if (p->aio) {
 		p->to_free = dup_iter(&p->data, to, GFP_KERNEL);
 		if (!p->to_free) {
+			if (p->mm)
+				mmput(p->mm);
 			kfree(p);
 			return -ENOMEM;
 		}
@@ -1182,7 +1227,6 @@ static ssize_t ffs_epfile_read_iter(struct kiocb *kiocb, struct iov_iter *to)
 		p->data = *to;
 		p->to_free = NULL;
 	}
-	p->mm = current->mm;
 
 	kiocb->private = p;
 
@@ -1194,10 +1238,14 @@ static ssize_t ffs_epfile_read_iter(struct kiocb *kiocb, struct iov_iter *to)
 		return res;
 
 	if (p->aio) {
+		if (p->mm)
+			mmput(p->mm);
 		kfree(p->to_free);
 		kfree(p);
 	} else {
 		*to = p->data;
+		if (p->mm)
+			mmput(p->mm);
 	}
 	return res;
 }
@@ -1208,6 +1256,12 @@ ffs_epfile_release(struct inode *inode, struct file *file)
 	struct ffs_epfile *epfile = inode->i_private;
 
 	ENTER();
+
+	/*
+	 * If this is the last file opened, make sure all AIO work is complete.
+	 * Avoid having a working queue accessing it after FFS is released.
+	 */
+	flush_workqueue(epfile->ffs->io_completion_wq);
 
 	__ffs_epfile_read_buffer_free(epfile);
 	ffs_data_closed(epfile->ffs);
@@ -1245,10 +1299,11 @@ static long ffs_epfile_ioctl(struct file *file, unsigned code,
 		case FUNCTIONFS_ENDPOINT_DESC:
 		{
 			int desc_idx;
-			struct usb_endpoint_descriptor *desc;
+			struct usb_endpoint_descriptor desc1, *desc;
 
 			switch (epfile->ffs->gadget->speed) {
 			case USB_SPEED_SUPER:
+			case USB_SPEED_SUPER_PLUS:
 				desc_idx = 2;
 				break;
 			case USB_SPEED_HIGH:
@@ -1257,10 +1312,12 @@ static long ffs_epfile_ioctl(struct file *file, unsigned code,
 			default:
 				desc_idx = 0;
 			}
+
 			desc = epfile->ep->descs[desc_idx];
+			memcpy(&desc1, desc, desc->bLength);
 
 			spin_unlock_irq(&epfile->ffs->eps_lock);
-			ret = copy_to_user((void *)value, desc, sizeof(*desc));
+			ret = copy_to_user((void *)value, &desc1, desc1.bLength);
 			if (ret)
 				ret = -EFAULT;
 			return ret;
@@ -1631,6 +1688,9 @@ static void ffs_data_put(struct ffs_data *ffs)
 
 static void ffs_data_closed(struct ffs_data *ffs)
 {
+	/* Ensure all AIO work is completed to avoid use-after-free */
+	flush_workqueue(ffs->io_completion_wq);
+
 	ENTER();
 
 	if (atomic_dec_and_test(&ffs->opened)) {
@@ -1694,11 +1754,15 @@ static void ffs_data_clear(struct ffs_data *ffs)
 
 	BUG_ON(ffs->gadget);
 
-	if (ffs->epfiles)
+	if (ffs->epfiles) {
 		ffs_epfiles_destroy(ffs->epfiles, ffs->eps_count);
+		ffs->epfiles = NULL;
+	}
 
-	if (ffs->ffs_eventfd)
+	if (ffs->ffs_eventfd) {
 		eventfd_ctx_put(ffs->ffs_eventfd);
+		ffs->ffs_eventfd = NULL;
+	}
 
 	kfree(ffs->raw_descs_data);
 	kfree(ffs->raw_strings);
@@ -1711,7 +1775,6 @@ static void ffs_data_reset(struct ffs_data *ffs)
 
 	ffs_data_clear(ffs);
 
-	ffs->epfiles = NULL;
 	ffs->raw_descs_data = NULL;
 	ffs->raw_descs = NULL;
 	ffs->raw_strings = NULL;
@@ -1731,6 +1794,10 @@ static void ffs_data_reset(struct ffs_data *ffs)
 	ffs->state = FFS_READ_DESCRIPTORS;
 	ffs->setup_state = FFS_NO_SETUP;
 	ffs->flags = 0;
+
+	ffs->ms_os_descs_ext_prop_count = 0;
+	ffs->ms_os_descs_ext_prop_name_len = 0;
+	ffs->ms_os_descs_ext_prop_data_len = 0;
 }
 
 
@@ -2575,6 +2642,7 @@ static int __ffs_data_got_strings(struct ffs_data *ffs,
 
 	do { /* lang_count > 0 so we can use do-while */
 		unsigned needed = needed_count;
+		u32 str_per_lang = str_count;
 
 		if (unlikely(len < 3))
 			goto error_free;
@@ -2610,7 +2678,7 @@ static int __ffs_data_got_strings(struct ffs_data *ffs,
 
 			data += length + 1;
 			len -= length + 1;
-		} while (--str_count);
+		} while (--str_per_lang);
 
 		s->id = 0;   /* terminator */
 		s->s = NULL;
@@ -3105,7 +3173,8 @@ static int _ffs_func_bind(struct usb_configuration *c,
 	}
 
 	if (likely(super)) {
-		func->function.ss_descriptors = vla_ptr(vlabuf, d, ss_descs);
+		func->function.ss_descriptors = func->function.ssp_descriptors =
+			vla_ptr(vlabuf, d, ss_descs);
 		ss_len = ffs_do_descs(ffs->ss_descs_count,
 				vla_ptr(vlabuf, d, raw_descs) + fs_len + hs_len,
 				d_raw_descs__sz - fs_len - hs_len,
@@ -3545,6 +3614,7 @@ static void ffs_func_unbind(struct usb_configuration *c,
 	func->function.fs_descriptors = NULL;
 	func->function.hs_descriptors = NULL;
 	func->function.ss_descriptors = NULL;
+	func->function.ssp_descriptors = NULL;
 	func->interfaces_nums = NULL;
 
 	ffs_event_add(ffs, FUNCTIONFS_UNBIND);

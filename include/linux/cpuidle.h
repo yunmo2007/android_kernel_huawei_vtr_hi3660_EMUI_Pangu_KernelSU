@@ -82,6 +82,7 @@ struct cpuidle_device {
 	struct cpuidle_driver_kobj *kobj_driver;
 	struct cpuidle_device_kobj *kobj_dev;
 	struct list_head 	device_list;
+	u64			forced_idle_latency_limit_ns;
 
 #ifdef CONFIG_ARCH_NEEDS_CPU_IDLE_COUPLED
 	cpumask_t		coupled_cpus;
@@ -123,6 +124,9 @@ struct cpuidle_driver {
 };
 
 #ifdef CONFIG_CPU_IDLE
+#ifdef CONFIG_IDLE_INJECT
+extern void cpuidle_use_deepest_state(u64 latency_limit_ns);
+#endif
 extern void disable_cpuidle(void);
 extern bool cpuidle_not_available(struct cpuidle_driver *drv,
 				  struct cpuidle_device *dev);
@@ -155,6 +159,9 @@ extern struct cpuidle_driver *cpuidle_get_cpu_driver(struct cpuidle_device *dev)
 static inline struct cpuidle_device *cpuidle_get_device(void)
 {return __this_cpu_read(cpuidle_devices); }
 #else
+static inline void cpuidle_use_deepest_state(u64 latency_limit_ns)
+{
+}
 static inline void disable_cpuidle(void) { }
 static inline bool cpuidle_not_available(struct cpuidle_driver *drv,
 					 struct cpuidle_device *dev)
@@ -194,16 +201,18 @@ static inline struct cpuidle_device *cpuidle_get_device(void) {return NULL; }
 
 #if defined(CONFIG_CPU_IDLE) && defined(CONFIG_SUSPEND)
 extern int cpuidle_find_deepest_state(struct cpuidle_driver *drv,
-				      struct cpuidle_device *dev);
+				      struct cpuidle_device *dev,
+				      u64 latency_limit_ns);
 extern int cpuidle_enter_freeze(struct cpuidle_driver *drv,
 				struct cpuidle_device *dev);
 #else
 static inline int cpuidle_find_deepest_state(struct cpuidle_driver *drv,
-					     struct cpuidle_device *dev)
-{return -ENODEV; }
+					     struct cpuidle_device *dev,
+					     u64 latency_limit_ns)
+{ return -ENODEV; }
 static inline int cpuidle_enter_freeze(struct cpuidle_driver *drv,
 				       struct cpuidle_device *dev)
-{return -ENODEV; }
+{ return -ENODEV; }
 #endif
 
 /* kernel/sched/idle.c */

@@ -25,6 +25,10 @@
 #include <chipset_common/hwfdleak/fdleak.h>
 #endif
 
+#include <linux/dma-buf.h>
+#include <linux/version.h>
+#include <linux/proc_fs.h> 
+
 union ion_ioctl_arg {
 	struct ion_fd_data fd;
 	struct ion_allocation_data allocation;
@@ -33,6 +37,65 @@ union ion_ioctl_arg {
 	struct ion_heap_query query;
 	struct ion_map_iommu_data map_iommu;
 };
+
+/* Must hold the client lock */
+static void user_ion_handle_get(struct ion_handle *handle)
+{
+	if (handle->user_ref_count++ == 0)
+		kref_get(&handle->ref);
+}
+
+/* Must hold the client lock */
+static struct ion_handle *user_ion_handle_get_check_overflow(
+	struct ion_handle *handle)
+{
+	if (handle->user_ref_count + 1 == 0)
+		return ERR_PTR(-EOVERFLOW);
+	user_ion_handle_get(handle);
+	return handle;
+}
+
+/* passes a kref to the user ref count.
+ * We know we're holding a kref to the object before and
+ * after this call, so no need to reverify handle.
+ */
+static struct ion_handle *pass_to_user(struct ion_handle *handle)
+{
+	struct ion_client *client = handle->client;
+	struct ion_handle *ret;
+
+	mutex_lock(&client->lock);
+	ret = user_ion_handle_get_check_overflow(handle);
+	ion_handle_put_nolock(handle);
+	mutex_unlock(&client->lock);
+	return ret;
+}
+
+/* Must hold the client lock */
+static void user_ion_handle_put_nolock(struct ion_handle *handle)
+{
+	if (--handle->user_ref_count == 0)
+		ion_handle_put_nolock(handle);
+}
+
+static void user_ion_free_nolock(struct ion_client *client,
+				 struct ion_handle *handle)
+{
+	bool valid_handle;
+
+	WARN_ON(client != handle->client);
+
+	valid_handle = ion_handle_validate(client, handle);
+	if (!valid_handle) {
+		WARN(1, "%s: invalid handle passed to free.\n", __func__);
+		return;
+	}
+	if (handle->user_ref_count == 0) {
+		WARN(1, "%s: User does not have access!\n", __func__);
+		return;
+	}
+	user_ion_handle_put_nolock(handle);
+}
 
 static int validate_ioctl_arg(unsigned int cmd, union ion_ioctl_arg *arg)
 {
@@ -77,7 +140,7 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	if (_IOC_SIZE(cmd) > sizeof(data)) {
 		pr_err("%s: cmd size too large!\n", __func__);
- 		return -EINVAL;
+		return -EINVAL;
 	}
 
 	/*
@@ -85,10 +148,10 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	 * to do the validate. If there is no write for the ioctl, the
 	 * buffer is cleared
 	 */
-	if (copy_from_user(&data, (void __user *)arg, _IOC_SIZE(cmd))){
+	if (copy_from_user(&data, (void __user *)arg, _IOC_SIZE(cmd))) {
 		pr_err("%s: copy arg failed!\n", __func__);
 		return -EFAULT;
-    }
+	}
 
 	ret = validate_ioctl_arg(cmd, &data);
 	if (ret) {
@@ -105,9 +168,9 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		struct ion_handle *handle;
 
 		handle = __ion_alloc(client, data.allocation.len,
-						data.allocation.align,
-						data.allocation.heap_id_mask,
-						data.allocation.flags, true);
+							data.allocation.align,
+							data.allocation.heap_id_mask,
+							data.allocation.flags, true);
 		if (IS_ERR(handle)) {
 			pr_err("%s: ion alloc failed!\n", __func__);
 			pr_err("len:%lx,align:%lx,heap_id_mask:%x,flags:%x\n",
@@ -117,10 +180,10 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				data.allocation.flags);
 			return PTR_ERR(handle);
 		}
-
+		/* Set user data first, then transfer ownership to user */
 		data.allocation.handle = handle->id;
-
 		cleanup_handle = handle;
+		pass_to_user(handle);
 		break;
 	}
 	case ION_IOC_FREE:
@@ -133,7 +196,7 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			mutex_unlock(&client->lock);
 			return PTR_ERR(handle);
 		}
-		ion_free_nolock(client, handle);
+		user_ion_free_nolock(client, handle);
 		ion_handle_put_nolock(handle);
 		mutex_unlock(&client->lock);
 		break;
@@ -143,22 +206,23 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		struct ion_handle *handle;
 
-		handle = ion_handle_get_by_id(client, data.handle.handle);
+		mutex_lock(&client->lock);
+		handle = ion_handle_get_by_id_nolock(client, data.handle.handle);
 		if (IS_ERR(handle)) {
-			pr_err("handle is error %d\n", __LINE__);
+			mutex_unlock(&client->lock);
 			return PTR_ERR(handle);
 		}
-
-		data.fd.fd = ion_share_dma_buf_fd(client, handle);
-		ion_handle_put(handle);
+		data.fd.fd = ion_share_dma_buf_fd_nolock(client, handle);
+		ion_handle_put_nolock(handle);
+		mutex_unlock(&client->lock);
 		if (data.fd.fd < 0)
 			ret = data.fd.fd;
-        #ifdef CONFIG_HW_FDLEAK
-                if (ION_IOC_SHARE == cmd)
-                        fdleak_report(FDLEAK_WP_DMABUF, 0);
-                else
-                        fdleak_report(FDLEAK_WP_DMABUF, 1);
-        #endif
+		#ifdef CONFIG_HW_FDLEAK
+		if (ION_IOC_SHARE == cmd)
+			fdleak_report(FDLEAK_WP_DMABUF, 0);
+		else
+			fdleak_report(FDLEAK_WP_DMABUF, 1);
+		#endif
 		break;
 	}
 	case ION_IOC_IMPORT:
@@ -167,14 +231,18 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 		handle = ion_import_dma_buf_fd(client, data.fd.fd);
 		if (IS_ERR(handle)) {
-			pr_err("handle is error %d\n", __LINE__);
 			ret = PTR_ERR(handle);
-		}
-		else
+		} else {
 			data.handle.handle = handle->id;
-        #ifdef CONFIG_HW_FDLEAK
-                fdleak_report(FDLEAK_WP_DMABUF, 2);
-        #endif
+			handle = pass_to_user(handle);
+			if (IS_ERR(handle)) {
+				ret = PTR_ERR(handle);
+				data.handle.handle = 0;
+			}
+		}
+		#ifdef CONFIG_HW_FDLEAK
+		fdleak_report(FDLEAK_WP_DMABUF, 2);
+		#endif
 		break;
 	}
 	case ION_IOC_SYNC:
@@ -206,14 +274,16 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		struct ion_handle *handle;
 
-		handle = ion_handle_get_by_id(client, data.map_iommu.handle);
+		mutex_lock(&client->lock);
+		handle = ion_handle_get_by_id_nolock(client, data.map_iommu.handle);
+		mutex_unlock(&client->lock);
+
 		if (IS_ERR(handle)) {
 			pr_err("%s: map iommu but handle invalid!\n", __func__);
 			return PTR_ERR(handle);
 		}
 
 		ret = ion_map_iommu(client, handle, &data.map_iommu.format);
-
 		ion_handle_put(handle);
 		break;
 	}
@@ -221,16 +291,22 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		struct ion_handle *handle;
 
-		handle = ion_handle_get_by_id(client, data.map_iommu.handle);
+		mutex_lock(&client->lock);
+		handle = ion_handle_get_by_id_nolock(client, data.map_iommu.handle);
+		mutex_unlock(&client->lock);
+
 		if (IS_ERR(handle)) {
-			pr_err("%s: map iommu but handle invalid!\n", __func__);
+			pr_err("%s: unmap iommu but handle invalid!\n", __func__);
 			return PTR_ERR(handle);
 		}
 
-		ion_unmap_iommu(client, handle);
-		data.map_iommu.format.iova_start = 0;
-		data.map_iommu.format.iova_size = 0;
-
+		ret = ion_unmap_iommu(client, handle);
+		if (ret == 0) {
+			data.map_iommu.format.iova_start = 0;
+			data.map_iommu.format.iova_size = 0;
+		} else {
+			pr_warn("%s: ion_unmap_iommu failed, ret=%d\n", __func__, ret);
+		}
 		ion_handle_put(handle);
 		break;
 	}
@@ -245,8 +321,10 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			pr_err("%s: copy to user failed! cmd: %d\n",
 					__func__, cmd);
 			if (cleanup_handle) {
-				ion_free(client, cleanup_handle);
-				ion_handle_put(cleanup_handle);
+				mutex_lock(&client->lock);
+				user_ion_free_nolock(client, cleanup_handle);
+				ion_handle_put_nolock(cleanup_handle);
+				mutex_unlock(&client->lock);
 			}
 			return -EFAULT;
 		}

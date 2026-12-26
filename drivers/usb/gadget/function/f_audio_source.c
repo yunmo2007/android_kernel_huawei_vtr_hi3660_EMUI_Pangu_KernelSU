@@ -29,6 +29,7 @@
 #include <linux/usb/composite.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+
 #define SAMPLE_RATE 44100
 #define FRAMES_PER_MSEC (SAMPLE_RATE / 1000)
 

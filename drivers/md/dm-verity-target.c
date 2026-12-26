@@ -226,8 +226,8 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
 		BUG();
 	}
 
-	DMERR("%s: %s block %llu is corrupted", v->data_dev->name, type_str,
-		block);
+	DMERR_LIMIT("%s: %s block %llu is corrupted", v->data_dev->name,
+		    type_str, block);
 
 	if (v->corrupted_errs == DM_VERITY_MAX_CORRUPTED_ERRS)
 		DMERR("%s: reached maximum errors", v->data_dev->name);
@@ -241,16 +241,13 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
 		return 0;
 
 	if (v->mode == DM_VERITY_MODE_RESTART) {
-#if defined (CONFIG_HUAWEI_DSM)
-#if defined (CONFIG_DM_VERITY_HW_RETRY)
+#if defined(CONFIG_HUAWEI_DSM) && defined(CONFIG_DM_VERITY_HW_RETRY)
 		ret = oem_verity_handle_err(v);
 #endif
-#endif
-
 #ifdef CONFIG_DM_VERITY_AVB
 		dm_verity_avb_error_handler();
 #endif
-		/*kernel_restart("dm-verity device corrupted");*/
+		kernel_restart("dm-verity device corrupted");
 	}
 
 	return ret;
@@ -1179,6 +1176,7 @@ EXPORT_SYMBOL_GPL(verity_ctr);
 
 static struct target_type verity_target = {
 	.name		= "verity",
+	.features	= DM_TARGET_IMMUTABLE,
 	.version	= {1, 4, 0},
 	.module		= THIS_MODULE,
 	.ctr		= verity_ctr,

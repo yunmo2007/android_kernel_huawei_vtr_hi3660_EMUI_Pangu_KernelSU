@@ -902,13 +902,18 @@ extern struct session_secure_info g_cur_session_secure_info;
 static int __generate_random_data(uint8_t *data, uint32_t size)
 {
 	uint32_t i;
+	size_t ret;
 
 	if (memset_s((void *)data, size, 0, size)) {
 		tloge("Clean the data buffer failed!\n");
 		return -EFAULT;
 	}
 
-	get_random_bytes_arch((void *)data, size);
+	ret = get_random_bytes_arch((void *)data, size);
+	if (ret < size) {
+		/* If the hardware RNG isn’t fully utilized, the remaining space is filled in with the software RNG. */
+		get_random_bytes((void *)((uint8_t *)data + ret), size - ret);
+	}
 
 	for (i = 0; i < size; i++)
 		if (data[i] != 0)

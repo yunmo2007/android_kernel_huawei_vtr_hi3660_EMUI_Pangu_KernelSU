@@ -18,7 +18,7 @@
  *
  *  You should have received a copy of the GNU General Public License along
  *  with this program; if not, write to the Free Software Foundation, Inc.,
- *  59 Temple Place, Suite 330, Boston, MA 02111-1307 USA.
+ *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  *
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  */
@@ -586,7 +586,7 @@ static void thermal_zone_device_set_polling(struct thermal_zone_device *tz,
 		mod_delayed_work(system_freezable_power_efficient_wq, &tz->poll_queue,
 				 msecs_to_jiffies(delay));
 	else
-		cancel_delayed_work(&tz->poll_queue);
+		cancel_delayed_work_sync(&tz->poll_queue);
 #else
 	if (delay > 1000)
 		mod_delayed_work(system_freezable_wq, &tz->poll_queue,
@@ -791,12 +791,12 @@ static void update_temperature(struct thermal_zone_device *tz)
 			tz->last_temperature, tz->temperature);
 }
 
-static void thermal_zone_device_reset(struct thermal_zone_device *tz)
+static void thermal_zone_device_init(struct thermal_zone_device *tz)
 {
 	struct thermal_instance *pos;
-
 	tz->temperature = THERMAL_TEMP_INVALID;
-	tz->passive = 0;
+	tz->prev_low_trip = -INT_MAX;
+	tz->prev_high_trip = INT_MAX;
 	list_for_each_entry(pos, &tz->thermal_instances, tz_node)
 		pos->initialized = false;
 }
@@ -807,23 +807,21 @@ int nametoactor(const char* weight_attr_name)
 	int actor_id = -1;
 
 	if (!strncmp(weight_attr_name, IPA_GPU_WEIGHT_NAME, sizeof(IPA_GPU_WEIGHT_NAME) - 1))
-			actor_id = IPA_GPU;
+		actor_id = IPA_GPU;
 	else if (!strncmp(weight_attr_name, IPA_CLUSTER0_WEIGHT_NAME, sizeof(IPA_CLUSTER0_WEIGHT_NAME) - 1))
-			actor_id = IPA_CLUSTER0;
+		actor_id = IPA_CLUSTER0;
 	else if (!strncmp(weight_attr_name, IPA_CLUSTER1_WEIGHT_NAME, sizeof(IPA_CLUSTER1_WEIGHT_NAME) - 1))
-			actor_id = IPA_CLUSTER1;
+		actor_id = IPA_CLUSTER1;
 #ifdef CONFIG_HISI_THERMAL_TRIPPLE_CLUSTERS
 	else if (!strncmp(weight_attr_name, IPA_CLUSTER2_WEIGHT_NAME, sizeof(IPA_CLUSTER2_WEIGHT_NAME) - 1))
-			actor_id = IPA_CLUSTER2;
+		actor_id = IPA_CLUSTER2;
 #endif
 	else
 		actor_id = -1;
 
 	return actor_id;
 }
-#endif
 
-#ifdef CONFIG_HISI_IPA_THERMAL
 void restore_actor_weights(struct thermal_zone_device *tz)
 {
 	struct thermal_instance *pos;
@@ -864,6 +862,12 @@ void update_actor_weights(struct thermal_zone_device *tz)
 	}
 }
 #endif
+
+static void thermal_zone_device_reset(struct thermal_zone_device *tz)
+{
+    tz->passive = 0;
+    thermal_zone_device_init(tz);
+}
 
 void thermal_zone_device_update(struct thermal_zone_device *tz,
 				enum thermal_notify_event event)
@@ -2609,7 +2613,7 @@ unregister:
 EXPORT_SYMBOL_GPL(thermal_zone_device_register);
 
 /**
- * thermal_device_unregister - removes the registered thermal zone device
+ * thermal_zone_device_unregister - removes the registered thermal zone device
  * @tz: the thermal zone device to remove
  */
 void thermal_zone_device_unregister(struct thermal_zone_device *tz)
@@ -2655,7 +2659,7 @@ void thermal_zone_device_unregister(struct thermal_zone_device *tz)
 
 	mutex_unlock(&thermal_list_lock);
 
-	thermal_zone_device_set_polling(tz, 0);
+	cancel_delayed_work_sync(&tz->poll_queue);
 
 	if (tz->type[0])
 		device_remove_file(&tz->device, &dev_attr_type);
@@ -2884,15 +2888,15 @@ static int thermal_pm_notify(struct notifier_block *nb,
 		atomic_set(&in_suspend, 0);
 		list_for_each_entry(tz, &thermal_tz_list, node) {
 #ifdef CONFIG_HISI_IPA_THERMAL
-			if(strncmp(tz->governor->name, USER_SPACE_GOVERNOR, THERMAL_NAME_LENGTH)){ /*[false alarm]*/
+			if (strncmp(tz->governor->name, USER_SPACE_GOVERNOR, THERMAL_NAME_LENGTH)) {
 				thermal_zone_device_reset(tz);
-				thermal_zone_device_update(tz, THERMAL_EVENT_UNSPECIFIED);
+			} else {
+				thermal_zone_device_init(tz);
 			}
 #else
-			thermal_zone_device_reset(tz);
-			thermal_zone_device_update(tz,
-						   THERMAL_EVENT_UNSPECIFIED);
+			thermal_zone_device_init(tz);
 #endif
+			thermal_zone_device_update(tz, THERMAL_EVENT_UNSPECIFIED);
 		}
 		break;
 	default:

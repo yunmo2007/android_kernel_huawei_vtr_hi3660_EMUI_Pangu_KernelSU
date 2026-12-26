@@ -567,14 +567,6 @@ static void start_cpu_timer(int cpu)
 
 static void init_arraycache(struct array_cache *ac, int limit, int batch)
 {
-	/*
-	 * The array_cache structures contain pointers to free object.
-	 * However, when such objects are allocated or transferred to another
-	 * cache the pointers are not cleared and they could be counted as
-	 * valid references during a kmemleak scan. Therefore, kmemleak must
-	 * not scan such objects.
-	 */
-	kmemleak_no_scan(ac);
 	if (ac) {
 		ac->avail = 0;
 		ac->limit = limit;
@@ -590,6 +582,14 @@ static struct array_cache *alloc_arraycache(int node, int entries,
 	struct array_cache *ac = NULL;
 
 	ac = kmalloc_node(memsize, gfp, node);
+	/*
+	 * The array_cache structures contain pointers to free object.
+	 * However, when such objects are allocated or transferred to another
+	 * cache the pointers are not cleared and they could be counted as
+	 * valid references during a kmemleak scan. Therefore, kmemleak must
+	 * not scan such objects.
+	 */
+	kmemleak_no_scan(ac);
 	init_arraycache(ac, entries, batchcount);
 	return ac;
 }
@@ -683,8 +683,11 @@ static struct alien_cache *__alloc_alien_cache(int node, int entries,
 	struct alien_cache *alc = NULL;
 
 	alc = kmalloc_node(memsize, gfp, node);
-	init_arraycache(&alc->ac, entries, batch);
-	spin_lock_init(&alc->lock);
+	if (alc) {
+		kmemleak_no_scan(alc);
+		init_arraycache(&alc->ac, entries, batch);
+		spin_lock_init(&alc->lock);
+	}
 	return alc;
 }
 
@@ -2703,6 +2706,16 @@ static struct page *cache_grow_begin(struct kmem_cache *cachep,
 	if (!page)
 		goto failed;
 
+#ifdef CONFIG_DEBUG_KMEMLEAK
+    /* 确保新分配的slab页面在kmemleak调试模式下被清零 */
+	/* Make sure the newly assigned slab page is cleared in kmemleak debug mode */
+    if (!(local_flags & __GFP_ZERO)) {
+        void *addr = page_address(page);
+        size_t size = PAGE_SIZE << cachep->gfporder;
+        memset(addr, 0, size);
+    }
+#endif
+
 	page_node = page_to_nid(page);
 	n = get_node(cachep, page_node);
 
@@ -2988,6 +3001,15 @@ static __always_inline int alloc_block(struct kmem_cache *cachep,
 		STATS_SET_HIGH(cachep);
 
 		ac->entry[ac->avail++] = slab_get_obj(cachep, page);
+
+#ifdef CONFIG_DEBUG_KMEMLEAK
+        /* 确保新分配对象在kmemleak模式下被清零 */
+		/* Ensure that new allocators are cleared in kmemleak mode */
+        if (!(flags & __GFP_ZERO) && !cachep->ctor) {
+            void *objp = ac->entry[ac->avail - 1];
+            memset(objp, 0, cachep->object_size);
+        }
+#endif		
 	}
 
 	return batchcount;
@@ -3028,6 +3050,16 @@ static void *cache_alloc_refill(struct kmem_cache *cachep, gfp_t flags)
 	/* See if we can refill from the shared array */
 	if (shared && transfer_objects(ac, shared, batchcount)) {
 		shared->touched = 1;
+#ifdef CONFIG_DEBUG_KMEMLEAK
+        /* 清零从共享数组转移的对象 */
+		/* Zero objects transferred from shared arrays */
+        if (!(flags & __GFP_ZERO) && !cachep->ctor) {
+            int i;
+            for (i = ac->avail - batchcount; i < ac->avail; i++) {
+                memset(ac->entry[i], 0, cachep->object_size);
+            }
+        }
+#endif
 		goto alloc_done;
 	}
 
@@ -3692,6 +3724,8 @@ __do_kmalloc_node(size_t size, gfp_t flags, int node, unsigned long caller)
 	struct kmem_cache *cachep;
 	void *ret;
 
+	if (unlikely(size > KMALLOC_MAX_CACHE_SIZE))
+		return NULL;
 	cachep = kmalloc_slab(size, flags);
 	if (unlikely(ZERO_OR_NULL_PTR(cachep)))
 		return cachep;
@@ -3727,6 +3761,8 @@ static __always_inline void *__do_kmalloc(size_t size, gfp_t flags,
 	struct kmem_cache *cachep;
 	void *ret;
 
+	if (unlikely(size > KMALLOC_MAX_CACHE_SIZE))
+		return NULL;
 	cachep = kmalloc_slab(size, flags);
 	if (unlikely(ZERO_OR_NULL_PTR(cachep)))
 		return cachep;
@@ -4359,8 +4395,12 @@ static int leaks_show(struct seq_file *m, void *p)
 	 * whole processing.
 	 */
 	do {
-		set_store_user_clean(cachep);
 		drain_cpu_caches(cachep);
+		/*
+		 * drain_cpu_caches() could make kmemleak_object and
+		 * debug_objects_cache dirty, so reset afterwards.
+		 */
+		set_store_user_clean(cachep);
 
 		x[1] = 0;
 

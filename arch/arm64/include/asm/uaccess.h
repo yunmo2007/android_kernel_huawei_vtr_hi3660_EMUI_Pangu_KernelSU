@@ -80,6 +80,9 @@ static inline void set_fs(mm_segment_t fs)
 #ifdef CONFIG_HISI_HHEE_ADDR_LIMIT_PROTECTION
 	hkip_set_fs(fs);
 #endif
+	/* On user-mode return, check fs is correct */
+	set_thread_flag(TIF_FSCHECK);
+
 	/*
 	 * Prevent a mispredicted conditional call to set_fs from forwarding
 	 * the wrong address limit to access_ok under speculation.

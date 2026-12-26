@@ -456,8 +456,6 @@ static int __squashfs_read_data(struct super_block *sb, u64 index, int length,
 		      (unsigned long long)index);
 		return -EIO;
 	}
-
-	return length;
 }
 
 int squashfs_read_data(struct super_block *sb, u64 index, int length,
