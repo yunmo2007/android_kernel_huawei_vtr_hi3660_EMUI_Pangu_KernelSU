@@ -18,7 +18,6 @@ INPUTS = {
     "KSU_SUKISU",
     "KSU_KSUNEXT",
     "SUSFS",
-    "KPM",
     "REKERNEL",
     "DROIDSPACE",
     "GITHUB_STEP_SUMMARY",
@@ -80,7 +79,11 @@ assert variants(entries, "bakasu") == ["KSU", "KSU+SUSFS"]
 assert variants(entries, "sukisu") == ["KSU", "KSU+SUSFS"]
 assert variants(entries, "kernelsu-next") == ["KSU", "KSU+SUSFS"]
 assert devices(entries, "bakasu", "KSU+SUSFS") == ["P10", "V9"]
-assert any("KPM is blocked" in w for w in warnings)
+assert all(
+    e["defconfig"].startswith("Pangu_V9_KSU_BAKA_")
+    for e in entries
+    if e["target"] == "bakasu" and e["device"] == "V9"
+)
 assert not any("using the base KernelSU-Next source" in w for w in warnings)
 assert all(
     e["ksu_repo"] == "sidex15/KernelSU-Next"
@@ -104,7 +107,6 @@ entries, warnings, _ = run(
         "KSU_SUKISU": "false",
         "KSU_KSUNEXT": "false",
         "SUSFS": "true",
-        "KPM": "true",
         "REKERNEL": "true",
         "DROIDSPACE": "true",
     },
@@ -123,7 +125,6 @@ entries, warnings, _ = run(
         "KSU_SUKISU": "true",
         "KSU_KSUNEXT": "true",
         "SUSFS": "true",
-        "KPM": "true",
         "REKERNEL": "true",
         "DROIDSPACE": "true",
     },
@@ -137,22 +138,19 @@ assert [e["defconfig"] for e in entries] == [
 assert any("ReKernel" in w for w in warnings)
 
 entries, warnings, _ = run(
-    "ksu-susfs-kpm",
+    "ksu-susfs",
     {
         "BUILD_MODE": "KSU",
         "KSU_BAKASU": "true",
         "KSU_SUKISU": "true",
         "KSU_KSUNEXT": "true",
         "SUSFS": "true",
-        "KPM": "true",
     },
 )
 assert len(entries) == 6
 assert variants(entries, "bakasu") == ["KSU+SUSFS"]
 assert variants(entries, "sukisu") == ["KSU+SUSFS"]
 assert variants(entries, "kernelsu-next") == ["KSU+SUSFS"]
-assert all(not e["kpm"] for e in entries)
-assert any("KPM is blocked" in w for w in warnings)
 
 entries, warnings, _ = run("ksu-only", {"BUILD_MODE": "KSU"})
 assert len(entries) == 6
@@ -198,20 +196,6 @@ run(
 )
 
 entries, warnings, _ = run(
-    "ksu-kpm-blocked-only",
-    {
-        "BUILD_MODE": "KSU",
-        "KSU_BAKASU": "true",
-        "KSU_SUKISU": "true",
-        "KSU_KSUNEXT": "false",
-        "KPM": "true",
-    },
-)
-assert len(entries) == 4
-assert variants(entries, "sukisu") == ["KSU"]
-assert any("KPM is blocked" in w for w in warnings)
-
-entries, warnings, _ = run(
     "ksu-resukisu-features",
     {
         "BUILD_MODE": "KSU",
@@ -220,7 +204,6 @@ entries, warnings, _ = run(
         "KSU_KSUNEXT": "false",
         "INCLUDE_RESUKISU": "true",
         "SUSFS": "true",
-        "KPM": "true",
     },
 )
 assert len(entries) == 2
@@ -243,7 +226,6 @@ entries, warnings, _ = run(
         "KSU_KSUNEXT": "true",
         "INCLUDE_RESUKISU": "true",
         "SUSFS": "true",
-        "KPM": "true",
         "REKERNEL": "true",
         "DROIDSPACE": "true",
     },

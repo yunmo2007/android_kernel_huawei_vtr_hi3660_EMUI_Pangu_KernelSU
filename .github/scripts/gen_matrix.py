@@ -7,7 +7,7 @@ defaults documented in README.md: build_mode=全量, all three KSU targets,
 include_resukisu=false, and all feature checkboxes off.
 
 Matrix layout: one job per (device, target, variant). Variant names are
-`KSU`, `KSU+SUSFS`, `KSU+KPM`, `KSU+SUSFS+KPM` or `stock`.
+`KSU`, `KSU+SUSFS` or `stock`.
 """
 
 from __future__ import annotations
@@ -31,12 +31,6 @@ TARGET_FLAG = {
     "kernelsu-next": "KSU_KSUNEXT",
 }
 SUSFS_TARGETS = frozenset({"bakasu", "sukisu", "kernelsu-next"})
-KPM_TARGETS = frozenset({"sukisu"})
-
-# KPM is blocked on this Linux 4.9 kernel. Keep this false until the KPM
-# kernel-side support/overlays and the *_KPM defconfigs are validated. The
-# matrix code below already knows how to emit the KPM combinations.
-KPM_ENABLED = False
 
 STOCK_DEFCONFIGS = {
     "V9": "Pangu_V9_defconfig",
@@ -62,33 +56,22 @@ def env_bool(name: str, default: bool) -> bool:
     raise SystemExit(f"::error::{name} must be a boolean, got {raw!r}")
 
 
-def variant_name(susfs: bool, kpm: bool) -> str:
-    parts = ["KSU"]
-    if susfs:
-        parts.append("SUSFS")
-    if kpm:
-        parts.append("KPM")
-    return "+".join(parts)
+def variant_name(susfs: bool) -> str:
+    return "KSU+SUSFS" if susfs else "KSU"
 
 
-def defconfig_for(device: str, target: str, susfs: bool, kpm: bool) -> str:
+def defconfig_for(device: str, target: str, susfs: bool) -> str:
     if target == STOCK_TARGET:
         return STOCK_DEFCONFIGS[device]
     if target in ("bakasu", "sukisu"):
-        name = f"Pangu_{device}_KSU_SUKI_{'S' if susfs else 'N'}"
-        if kpm:
-            if target != "sukisu":
-                raise SystemExit(
-                    f"::error::KPM is only mapped for SukiSU, not {target!r}"
-                )
-            name += "_KPM"
-        return name + "_defconfig"
+        target_id = "BAKA" if target == "bakasu" else "SUKI"
+        return (
+            f"Pangu_{device}_KSU_{target_id}_{'S' if susfs else 'N'}_defconfig"
+        )
     if target == "kernelsu-next":
-        if kpm:
-            raise SystemExit("::error::KPM is only mapped for SukiSU")
         return f"Pangu_{device}_KSU_NEXT_{'S' if susfs else 'N'}_defconfig"
     if target == "resukisu":
-        if susfs or kpm:
+        if susfs:
             raise SystemExit("::error::ReSukiSU is KSU-only in this workflow")
         return f"Pangu_{device}_RKSU_N_defconfig"
     raise SystemExit(f"::error::Unknown target {target!r}")
@@ -164,23 +147,14 @@ def resolve_source(
     }
 
 
-def all_feature_combos(target: str) -> list[tuple[bool, bool]]:
-    susfs_options = (False, True) if target in SUSFS_TARGETS else (False,)
-    kpm_options = (
-        (False, True)
-        if KPM_ENABLED and target in KPM_TARGETS
-        else (False,)
-    )
-    return [
-        (susfs, kpm) for kpm in kpm_options for susfs in susfs_options
-    ]
+def all_feature_combos(target: str) -> list[bool]:
+    return [False, True] if target in SUSFS_TARGETS else [False]
 
 
 def add_variant(
     entries: list[dict],
     target: str,
     susfs: bool,
-    kpm: bool,
     sources: dict,
     warnings: list[str],
 ) -> None:
@@ -193,12 +167,12 @@ def add_variant(
             "susfs_version": "",
         }
     else:
-        variant = variant_name(susfs, kpm)
+        variant = variant_name(susfs)
         slug = variant.replace("+", "-")
         source = resolve_source(target, susfs, sources, warnings)
 
     for device in DEVICES:
-        defconfig = defconfig_for(device, target, susfs, kpm)
+        defconfig = defconfig_for(device, target, susfs)
         defconfig_path = (
             REPO_ROOT / "arch" / "arm64" / "configs" / defconfig
         )
@@ -215,7 +189,6 @@ def add_variant(
                 "variant_slug": slug,
                 "defconfig": defconfig,
                 "susfs": susfs,
-                "kpm": kpm,
                 "susfs_version": source["susfs_version"],
                 "ksu_repo": source["repo"],
                 "ksu_branch": source["branch"],
@@ -287,7 +260,6 @@ def main() -> int:
         include_resukisu = False
         selected_targets = {target: True for target in KSU_SELECTABLE_TARGETS}
         susfs = False
-        kpm = False
         rekernel = False
         droidspace = False
     elif event == "workflow_dispatch":
@@ -299,7 +271,6 @@ def main() -> int:
             for target in KSU_SELECTABLE_TARGETS
         }
         susfs = env_bool("SUSFS", False)
-        kpm = env_bool("KPM", False)
         rekernel = env_bool("REKERNEL", False)
         droidspace = env_bool("DROIDSPACE", False)
     else:
@@ -330,52 +301,32 @@ def main() -> int:
     entries: list[dict] = []
 
     if mode == "原始":
-        add_variant(entries, STOCK_TARGET, False, False, sources, warnings)
+        add_variant(entries, STOCK_TARGET, False, sources, warnings)
         notes.append(
             "原始 mode: stock V9 + P10 only; all KSU target, feature, and "
             "include_resukisu inputs are ignored."
         )
     elif mode == "全量":
-        add_variant(entries, STOCK_TARGET, False, False, sources, warnings)
+        add_variant(entries, STOCK_TARGET, False, sources, warnings)
         for target in KSU_SELECTABLE_TARGETS:
-            for combo_susfs, combo_kpm in all_feature_combos(target):
+            for combo_susfs in all_feature_combos(target):
                 add_variant(
                     entries,
                     target,
                     combo_susfs,
-                    combo_kpm,
                     sources,
                     warnings,
                 )
         if include_resukisu:
             add_variant(
-                entries, "resukisu", False, False, sources, warnings
+                entries, "resukisu", False, sources, warnings
             )
         notes.append(
             "全量 mode: stock plus every supported KSU feature combination; "
-            "target and SUSFS/KPM checkboxes are ignored (ReSukiSU follows "
+            "target and SUSFS checkboxes are ignored (ReSukiSU follows "
             "include_resukisu)."
         )
-        if not KPM_ENABLED:
-            warn(
-                warnings,
-                "KPM is blocked on Linux 4.9 (KPM_ENABLED=false in "
-                "gen_matrix.py); KPM feature combinations are skipped.",
-            )
     else:  # KSU
-        if kpm:
-            if not KPM_ENABLED:
-                warn(
-                    warnings,
-                    "KPM is blocked on Linux 4.9 (KPM_ENABLED=false in "
-                    "gen_matrix.py); selected KSU variants are built without KPM.",
-                )
-            elif not selected_targets["sukisu"]:
-                warn(
-                    warnings,
-                    "KPM only applies to SukiSU; no KPM variant will be built "
-                    "for the selected targets.",
-                )
         if susfs and not any(
             enabled and target in SUSFS_TARGETS
             for target, enabled in selected_targets.items()
@@ -389,13 +340,12 @@ def main() -> int:
             if not selected_targets[target]:
                 continue
             use_susfs = susfs and target in SUSFS_TARGETS
-            use_kpm = kpm and KPM_ENABLED and target in KPM_TARGETS
             add_variant(
-                entries, target, use_susfs, use_kpm, sources, warnings
+                entries, target, use_susfs, sources, warnings
             )
         if include_resukisu:
             add_variant(
-                entries, "resukisu", False, False, sources, warnings
+                entries, "resukisu", False, sources, warnings
             )
         notes.append(
             "KSU mode: one variant per selected target using all checked, "

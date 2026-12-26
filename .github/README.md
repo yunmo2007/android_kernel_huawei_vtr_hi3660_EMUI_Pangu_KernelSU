@@ -17,7 +17,7 @@ It has no push/pull_request triggers.
 
 No inputs are delivered to a scheduled run; the matrix generator uses
 `build_mode=全量`, all three KSU targets enabled, `include_resukisu=false`, and
-all feature checkboxes off.
+all SUSFS/placeholder checkboxes off.
 
 ## `workflow_dispatch` inputs
 
@@ -29,7 +29,6 @@ all feature checkboxes off.
 | `ksu_sukisu` | boolean | `true` | SukiSU target (KSU mode) |
 | `ksu_ksunext` | boolean | `true` | KernelSU-Next target (KSU mode) |
 | `susfs` | boolean | `false` | SUSFS extension (KSU mode only) |
-| `kpm` | boolean | `false` | KPM extension; only SukiSU, currently blocked on 4.9 (KSU mode only) |
 | `rekernel` | boolean | `false` | Reserved placeholder; warns and has no effect |
 | `droidspace` | boolean | `false` | Reserved placeholder; warns and has no effect |
 
@@ -37,18 +36,16 @@ all feature checkboxes off.
 
 - **`全量`**: stock V9+P10 plus every supported variant for BakaSU, SukiSU and
   KernelSU-Next (currently KSU-only and KSU+SUSFS). ReSukiSU is added (KSU-only)
-  only when `include_resukisu` is checked. Target, SUSFS and KPM checkboxes are
+  only when `include_resukisu` is checked. Target and SUSFS checkboxes are
   ignored: all supported feature combinations are built.
 - **`原始`**: stock V9+P10 only. All KSU target/feature/include_resukisu inputs
   are ignored. ReKernel/DroidSpace still emit placeholder warnings if checked.
 - **`KSU`**: one variant per selected target with all checked, applicable
   extensions. No applicable extension means a KSU-only variant. ReSukiSU is
-  KSU-only; KPM is only applicable to SukiSU and is skipped with a warning while
-  blocked. No selected target is an error.
+  KSU-only. No selected target is an error.
 
 Feature combinations in `全量` are `KSU` and `KSU+SUSFS` for bakasu,
-sukisu and kernelsu-next. When `KPM_ENABLED` is turned on later, sukisu also
-gets `KSU+KPM` and `KSU+SUSFS+KPM`.
+sukisu and kernelsu-next. ReSukiSU is only `KSU`.
 
 ## Matrix and jobs
 
@@ -59,7 +56,7 @@ variant does not cancel the others. Each build job compiles once and packs both
 enforcing and permissive boot images from that compile.
 
 Matrix fields: `device`, `target`, `variant`, `variant_slug`, `defconfig`,
-`susfs`, `kpm`, `susfs_version`, `ksu_repo`, `ksu_branch`, `ksu_clone_dir`.
+`susfs`, `susfs_version`, `ksu_repo`, `ksu_branch`, `ksu_clone_dir`.
 
 ## KSU sources and overlays
 
@@ -77,7 +74,9 @@ KernelSU-Next + SUSFS uses `sidex15/KernelSU-Next@legacy-susfs-v2` with
 SUSFS v2.1.0. This is the `legacy-susfs-v2` fork; SUSFS v2.2.0+ is not a
 drop-in for it. BakaSU and SukiSU use SUSFS v2.4.0. `susfs_version` in
 `ksu-sources.json` pins the overlay version, while `susfs_source` selects the
-fork source only for the SUSFS variant.
+fork source only for the SUSFS variant. Additional candidate KSU-Next + SUSFS
+repositories (none wired into CI yet) are recorded in
+[`KSU_manager_patch_file/kernelsu-next/CANDIDATES.md`](../KSU_manager_patch_file/kernelsu-next/CANDIDATES.md).
 
 Checkout explicitly uses `submodules: false`; the stale `tiann/KernelSU`
 entry in `.gitmodules` is not fetched (the target clone is created by the build
@@ -138,13 +137,19 @@ patch at build time.
 | Target / features | V9 | P10 |
 | --- | --- | --- |
 | stock | `Pangu_V9_defconfig` | `Old_Pangu_P10_defconfig` |
-| bakasu/sukisu KSU-only | `Pangu_V9_KSU_SUKI_N_defconfig` | `Pangu_P10_KSU_SUKI_N_defconfig` |
-| bakasu/sukisu SUSFS | `Pangu_V9_KSU_SUKI_S_defconfig` | `Pangu_P10_KSU_SUKI_S_defconfig` |
+| bakasu KSU-only | `Pangu_V9_KSU_BAKA_N_defconfig` | `Pangu_P10_KSU_BAKA_N_defconfig` |
+| bakasu SUSFS | `Pangu_V9_KSU_BAKA_S_defconfig` | `Pangu_P10_KSU_BAKA_S_defconfig` |
+| sukisu KSU-only | `Pangu_V9_KSU_SUKI_N_defconfig` | `Pangu_P10_KSU_SUKI_N_defconfig` |
+| sukisu SUSFS | `Pangu_V9_KSU_SUKI_S_defconfig` | `Pangu_P10_KSU_SUKI_S_defconfig` |
 | kernelsu-next KSU-only | `Pangu_V9_KSU_NEXT_N_defconfig` | `Pangu_P10_KSU_NEXT_N_defconfig` |
 | kernelsu-next SUSFS | `Pangu_V9_KSU_NEXT_S_defconfig` | `Pangu_P10_KSU_NEXT_S_defconfig` |
 | resukisu KSU-only | `Pangu_V9_RKSU_N_defconfig` | `Pangu_P10_RKSU_N_defconfig` |
 
-KPM variants (disabled) would use `Pangu_<device>_KSU_SUKI_{N,S}_KPM_defconfig`.
+
+BakaSU has dedicated defconfigs with BakaSU-specific localversions, for
+example `CONFIG_LOCALVERSION="-P10-BAKA-S-Yunmo2007@Github"`. The BakaSU
+SUSFS defconfigs select the SUSFS inline-hook choice and the v2.4.0 feature
+set; the BakaSU KSU-only defconfigs select the manual-hook choice.
 
 The KernelSU-Next/SUSFS defconfigs still carry obsolete SUSFS 1.5.x symbols.
 The reference replacement options are recorded in
@@ -182,16 +187,9 @@ The reference replacement options are recorded in
   `Pangu_<device>_<target>_<variant_slug>_run<run_number>_attempt<run_attempt>`;
   image file names carry the same prefix.
 
-## KPM / placeholder status
+## Placeholder status
 
-KPM is blocked on this Linux 4.9 kernel. `KPM_ENABLED = False` in
-`gen_matrix.py` keeps KPM variants out of the matrix; checking `kpm` in KSU
-mode warns and builds the variant without KPM. Flipping the flag is only part
-of enabling KPM: KPM kernel-side overlays/support must also be wired into
-`build.sh` and the `*_KPM` defconfigs validated. ReKernel and DroidSpace are
-reserved placeholders and never affect the matrix. The legacy
-`KSU_Suki_KPM_support_file/` and `KSU_Suki_Patch_file/` trees are not used by
-the new workflow and are kept only as reference while the KPM decision is open.
+ReKernel and DroidSpace are reserved placeholders and never affect the matrix.
 
 ## Limitations and local checks
 
@@ -200,10 +198,11 @@ the new workflow and are kept only as reference while the KPM decision is open.
   `bash -n` and shellcheck; the matrix generator was exercised for
   schedule/全量/原始/KSU cases. Local GCC 5.5 compile checks passed for V9
   BakaSU, SukiSU, KernelSU-Next and ReSukiSU KSU-only images, for the V9 SUSFS
-  images (BakaSU/SukiSU v2.4.0 and KernelSU-Next/sidex15 v2.1.0), and for the
-  P10 stock and P10 KernelSU-Next KSU-only images. The full GitHub Actions
-  workflow, P10 SUSFS variants and runtime/boot behavior were not exercised end
-  to end.
+  images (BakaSU/SukiSU v2.4.0 and KernelSU-Next/sidex15 v2.1.0), for the P10
+  stock, P10 KernelSU-Next KSU-only and P10 BakaSU+SUSFS images. All four
+  BakaSU defconfigs passed Kconfig/olddefconfig checks. The full GitHub Actions
+  workflow, the remaining P10 KSU/SUSFS variants and runtime/boot behavior were
+  not exercised end to end.
 - KSU source branches are not pinned; every run uses the latest configured
   branch commit (with the documented tag fallback), so builds are not
   bit-for-bit reproducible across upstream moves.
